@@ -50,8 +50,9 @@ class OraclePolicy:
             return "wait 250\n"
 
         match = re.match(r"\s*(focus|click)\s+(.+?)[.!]?\s*$", instruction[1], re.IGNORECASE)
-        if not match:
-            return "wait 250\n"
+        if not match:                       # not a task this stand-in can do: say so
+            return json.dumps({"response": "This simulator only understands \"Focus <name>\" "
+                               "and \"Click <name>\", for example: Focus Search."}) + "\n"
         verb, wanted = match[1].lower(), match[2].strip().lower()
         target = next((e for e in elements if e[1].lower() == wanted), None)
         if target is None:

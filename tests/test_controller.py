@@ -386,5 +386,99 @@ class FailureTests(unittest.TestCase):
         self.assertEqual((rig.ctl.mode, rig.ctl.pause_reason), (Mode.PAUSED, "context_overflow"))
 
 
+class RepromptTests(unittest.TestCase):
+    def test_a_rejected_reply_is_explained_to_the_model_on_the_retry(self):
+        rig = Rig(max_inference_retries=2)
+        started(rig)
+        rig.say("click 320 180 quickly\n")
+        self.assertEqual(rig.ctl.mode, Mode.READY)            # a retry, not a pause
+        self.assertEqual(rig.clicks(), [])
+        rig.frame()
+        text = rig.requests[-1].prompt.task_text
+        self.assertIn('your reply "click 320 180 quickly" was not a valid reply', text)
+        self.assertIn("bad_click_arguments", text)
+        rig.say("click 320 180\n")                            # corrected
+        self.assertEqual(len(rig.clicks()), 1)
+
+    def test_retries_are_still_limited(self):
+        rig = Rig(max_inference_retries=2)
+        started(rig)
+        for _ in range(3):
+            rig.say("nonsense\n")
+            if rig.ctl.mode is Mode.READY:
+                rig.frame()
+        self.assertEqual(rig.ctl.mode, Mode.PAUSED)
+        self.assertTrue(rig.ctl.pause_reason.startswith("inference_failed:parse_"))
+        self.assertEqual(rig.clicks(), [])
+
+
+class StructuredReplyTests(unittest.TestCase):
+    def test_a_command_object_acts(self):
+        rig = Rig()
+        started(rig)
+        rig.say('{"comm')                                     # arrives in pieces
+        rig.say('and": "click 320')
+        self.assertEqual(rig.clicks(), [])                    # nothing until it is whole
+        rig.say(' 180"}')
+        self.assertEqual(len(rig.clicks()), 1)
+
+    def test_a_command_object_acts_as_soon_as_it_is_complete(self):
+        rig = Rig()
+        started(rig)
+        rig.say('{"command": "click 320 180"}\n{"command": "click 1 1"}')
+        self.assertEqual([c["os_xy"] for c in rig.clicks()], [(640, 360)])   # first one only
+
+    def test_a_response_is_shown_and_ends_the_turn_without_input(self):
+        rig = Rig()
+        started(rig, "Hello")
+        rig.say('{"response": "Hi! What should I do?"}\n')
+        self.assertEqual(rig.ctl.mode, Mode.IDLE)
+        self.assertEqual(rig.clicks(), [])
+        self.assertEqual((rig.notes[-1].kind, rig.notes[-1].text), ("say", "Hi! What should I do?"))
+        self.assertIn(rig.requests[-1].request_id, rig.cancelled)
+        rig.send(Instruction("Focus Search"))                 # the next task starts normally
+        rig.frame()
+        self.assertEqual(rig.ctl.mode, Mode.GENERATING)
+
+    def test_the_prompt_asks_for_the_structure(self):
+        system = Rig().ctl.context.system
+        self.assertIn('{"command": "click 320 180"}', system)
+        self.assertIn('{"response":', system)
+        self.assertNotIn('{"command"', Rig(reply_format="line").ctl.context.system)
+
+    def test_malformed_objects_fail_closed_and_are_explained(self):
+        for reply, reason in (('{"command": "click 320 180", "response": "ok"}',
+                               "need_command_or_response"),
+                              ('{"note": "hi"}', "need_command_or_response"),
+                              ('{"response": ""}', "bad_response"),
+                              ('{"command": 5}', "bad_command_value"),
+                              ('{"command": "rm -rf /"}', "unknown_verb"),
+                              ('{"command": "click 320', "bad_json"),
+                              ("[1, 2]", "unknown_verb")):
+            rig = Rig(max_inference_retries=1)
+            started(rig)
+            rig.say(reply, final=True)
+            self.assertEqual(rig.clicks(), [], reply)
+            self.assertEqual(rig.notes[-1].ids.get("reason"), f"parse_{reason}", reply)
+            rig.frame()
+            self.assertIn("was not a valid reply", rig.requests[-1].prompt.task_text)
+
+    def test_key_case_and_field_form_are_forgiven_in_lenient_mode(self):
+        rig = Rig(parser_lenient=True)
+        started(rig)
+        rig.say('```json\n{"Command": {"Type": "click", "x": 320, "y": 180}}\n```\n')
+        self.assertEqual(len(rig.clicks()), 1)
+        rig = Rig()                                           # strict: a string, or nothing
+        started(rig)
+        rig.say('{"command": {"type": "click", "x": 320, "y": 180}}', final=True)
+        self.assertEqual(rig.clicks(), [])
+
+    def test_the_line_format_does_not_read_objects(self):
+        rig = Rig(reply_format="line")
+        started(rig)
+        rig.say('{"command": "click 320 180"}\n')
+        self.assertEqual(rig.clicks(), [])
+
+
 if __name__ == "__main__":
     unittest.main()

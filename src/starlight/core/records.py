@@ -186,6 +186,13 @@ class Open:
 
 
 @dataclass(frozen=True, slots=True)
+class Say:
+    """The model is talking to the user, not acting: an answer or a question."""
+
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
 class Wait:
     ms: int
 
@@ -198,7 +205,7 @@ class Done:
 POINTER_COMMANDS = (Move, Click, Drag, Scroll)
 ELEMENT_COMMANDS = (Focus, PressElement, TypeElement)
 Command = Union[Move, Click, Drag, Scroll, Type, Press, Hold, Release, Focus, PressElement,
-                TypeElement, Open, Wait, Done]
+                TypeElement, Open, Say, Wait, Done]
 
 
 def points_of(command: Command) -> tuple[tuple[int, int], ...]:
@@ -243,6 +250,8 @@ def render(command: Command, reveal: bool = False) -> str:
                 + (json.dumps(command.text) if reveal else f"<{len(command.text)} chars>"))
     if isinstance(command, Open):
         return f"open {json.dumps(command.target)}"
+    if isinstance(command, Say):
+        return "say"
     if isinstance(command, Wait):
         return f"wait {command.ms}"
     return "done"

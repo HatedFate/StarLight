@@ -93,7 +93,15 @@ class GrammarTests(unittest.TestCase):
         self.assertEqual(feed("\n\n  click 10 20  \n"), Click(10, 20))
         self.assertEqual(feed("```\nclick 10 20\n```\n"), Click(10, 20))
         self.assertEqual(feed("```text\nclick 10 20"), Click(10, 20))
-        for bad in ["Sure! click 10 20\n", "click(10, 20)\n", "\n\nclick 10 20 and more\n"]:
+        # Near misses in spelling are mapped onto the grammar...
+        for near in ["click(10, 20)\n", "Click 10, 20.\n", "click 10 20 left 1\n",
+                     "CLICK 10 20 left x1\n"]:
+            self.assertEqual(feed(near), Click(10, 20), near)
+        self.assertEqual(feed("click 10 20 right 2\n"), Click(10, 20, "right", 2))
+        self.assertEqual(feed('Type "Hello, World."\n'), Type("Hello, World."))
+        # ...but nothing that is not one of our commands with valid arguments.
+        for bad in ["Sure! click 10 20\n", "\n\nclick 10 20 and more\n", "tap(10, 20)\n",
+                    "click 10 20 left 4\n", "click 9999 20\n", "click ten 20\n"]:
             with self.assertRaises(ParseError, msg=bad):
                 feed(bad)
 

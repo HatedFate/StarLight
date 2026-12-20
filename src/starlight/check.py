@@ -49,7 +49,8 @@ async def probe(config: Config, transport: Transport) -> CheckResult:
     frame = Frame(1, 0, "check", Geometry("check", (0, 0), wh, wh, (1.0, 1.0)),
                   Image(wh, 3, pixels), (), None, None, b"", 0)
     prompt = Prompt(system_prompt(config.enabled_commands,
-                                  coordinate_space=config.coordinate_space),
+                                  coordinate_space=config.coordinate_space,
+                                  reply_format="line"),
                     "TASK: connectivity check. Reply: wait 100", (),
                     f"CURRENT {wh[0]}x{wh[1]} frame 1", frame, 0, config.max_tokens)
     client = ModelClient(transport, config)

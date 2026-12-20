@@ -273,7 +273,7 @@ class WindowTests(unittest.TestCase):
         window.on_start()                                    # End session
         self.pump(lambda: not window.running)
         self.assertEqual(str(window.start_button.cget("text")), "Start session")
-        self.assertEqual(str(window.status.cget("text")), "Not connected")
+        self.assertTrue(str(window.status.cget("text")).startswith("No session running"))
 
 
 if __name__ == "__main__":

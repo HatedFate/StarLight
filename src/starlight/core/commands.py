@@ -17,7 +17,7 @@ import re
 
 from .keys import canonical, parse_chord
 from .records import (Click, Command, Delta, Done, Drag, Focus, Hold, Move, Open, Press,
-                      PressElement, Release, Scroll, Type, TypeElement, Wait)
+                      PressElement, Release, Say, Scroll, Type, TypeElement, Wait)
 
 VERBS = ("move", "click", "double", "drag", "scroll", "type", "press", "hold", "release",
          "focus", "open", "wait", "done")
@@ -28,7 +28,10 @@ _S = r"(0|-?[1-9][0-9]{0,4})"
 _ID = r"#([1-9][0-9]{0,5})"
 _STR = r'(".*")'
 _MOVE = re.compile(f"move {_N} {_N}")
-_CLICK = re.compile(f"click {_N} {_N}(?: (left|right|middle))?(?: x([1-3]))?")
+# The count is written x2, but models often write a bare 2 ("click 40 80 left 1"): both
+# are accepted.
+_CLICK = re.compile(f"click {_N} {_N}(?: (left|right|middle))?(?: x?([1-3]))?")
+_CALL = re.compile(r"([A-Za-z_]+)\s*\((.*)\)")
 _DOUBLE = re.compile(f"double {_N} {_N}")
 _DRAG = re.compile(f"drag {_N} {_N} {_N} {_N}")
 _SCROLL = re.compile(f"scroll {_N} {_N} {_S} {_S}")
@@ -59,6 +62,8 @@ def parse_line(line: str, image_wh: tuple[int, int], enabled: tuple[str, ...]) -
 def command_enabled(command: "Command", enabled: tuple[str, ...]) -> bool:
     """Is this parsed command one of the enabled ones? A two-click left click may come
     from either `click ... x2` or `double`."""
+    if isinstance(command, Say):
+        return True
     name = {Move: "move", Drag: "drag", Scroll: "scroll", Type: "type", Press: "press",
             Hold: "hold", Release: "release", Focus: "focus", PressElement: "press_element",
             TypeElement: "type_element", Open: "open", Wait: "wait", Done: "done"}.get(
@@ -73,7 +78,7 @@ def command_enabled(command: "Command", enabled: tuple[str, ...]) -> bool:
 class CommandParser:
     def __init__(self, image_wh: tuple[int, int], enabled: tuple[str, ...],
                  max_bytes: int = 1024, *, coordinate_space: str = "pixel",
-                 lenient: bool = False) -> None:
+                 lenient: bool = False, reply_format: str = "line") -> None:
         """coordinate_space "pixel": coordinates are pixels of the submitted image.
         "norm1000": the model answers on a 0-1000 grid, which is scaled to the image here.
         lenient: skip blank lines and code-fence lines before the command and ignore
@@ -83,8 +88,10 @@ class CommandParser:
         self.max_bytes = max_bytes
         self.coordinate_space = coordinate_space
         self.lenient = lenient
+        self.reply_format = reply_format
         self.closed = False
         self.accepted_line: str | None = None     # the model's own text for the command
+        self.rejected_line: str | None = None     # what it wrote, when that was not a command
         self._buffer = ""
         self._next_seq = 0
 
@@ -109,16 +116,92 @@ class CommandParser:
                 self._buffer = rest                   # preamble line: keep looking
                 continue
             break
+        if self.reply_format == "json" and self._buffer.lstrip().startswith("{"):
+            return self._feed_object(delta)
         if not newline and not delta.final:
             return None
         self.closed = True
         if not newline and delta.finish_reason != "stop":
             raise ParseError(f"abnormal_end_{delta.finish_reason}")
         line = line[:-1] if line.endswith("\r") else line
-        line = line.strip() if self.lenient else line
-        command = self._parse(line)
-        self.accepted_line = line
+        self.rejected_line = line
+        command = self._parse(self._closest(line) if self.lenient else line)
+        self.accepted_line, self.rejected_line = line.strip() if self.lenient else line, None
         return command
+
+    # ---- structured replies ---------------------------------------------
+    def _feed_object(self, delta: Delta) -> Command | None:
+        """The reply is a JSON object: {"command": "..."} to act, {"response": "..."} to
+        talk. It may span lines, so it is complete when it parses, not at a newline."""
+        text = self._buffer.lstrip()
+        if len(text.encode("utf-8")) > self.max_bytes:
+            self.closed = True
+            raise ParseError("line_too_long")
+        try:
+            reply, end = json.JSONDecoder().raw_decode(text)
+        except ValueError:
+            if not delta.final:
+                return None                           # still arriving
+            self.closed = True
+            self.rejected_line = text
+            if delta.finish_reason != "stop":
+                raise ParseError(f"abnormal_end_{delta.finish_reason}") from None
+            raise ParseError("bad_json") from None
+        self.closed = True
+        self.rejected_line = text[:end]
+        if not isinstance(reply, dict):
+            raise ParseError("bad_json")
+        keys = {str(key).lower(): value for key, value in reply.items()}
+        if ("command" in keys) == ("response" in keys):
+            raise ParseError("need_command_or_response")
+        if "response" in keys:
+            words = keys["response"]
+            if not isinstance(words, str) or not words.strip():
+                raise ParseError("bad_response")
+            command: Command = Say(words.strip())
+        else:
+            line = keys["command"]
+            if isinstance(line, dict) and self.lenient:
+                line = self._from_fields(line)
+            if not isinstance(line, str):
+                raise ParseError("bad_command_value")
+            command = self._parse(self._closest(line) if self.lenient else line)
+        self.accepted_line, self.rejected_line = text[:end], None
+        return command
+
+    @staticmethod
+    def _from_fields(fields: dict) -> str | None:
+        """{"type": "click", "x": 40, "y": 80} -> "click 40 80". Values keep their order;
+        text for type, open and done is quoted."""
+        items = {str(key).lower(): value for key, value in fields.items()}
+        verb = next((items.pop(key) for key in ("type", "name", "action") if key in items), None)
+        if not isinstance(verb, str):
+            return None
+        quoted = verb.lower() in ("type", "open", "done")
+        parts = [verb]
+        for value in items.values():
+            if isinstance(value, bool) or isinstance(value, (dict, list)):
+                return None
+            parts.append(json.dumps(value) if quoted and isinstance(value, str) else str(value))
+        return " ".join(parts)
+
+    @staticmethod
+    def _closest(line: str) -> str:
+        """Lenient mode: map near misses onto the grammar. Only the spelling is forgiven
+        (case, a trailing full stop, commas, call syntax); the command must still be one
+        of ours with valid arguments."""
+        line = line.strip()
+        if '"' in line:                                # leave quoted text exactly as written
+            verb, _, rest = line.partition(" ")
+            return f"{verb.lower()} {rest}" if rest else verb.lower()
+        line = line.rstrip(".")
+        call = _CALL.fullmatch(line)
+        if call:
+            line = f"{call[1]} {call[2]}"
+        verb, _, rest = line.partition(" ")
+        if verb.lower() in ("move", "click", "double", "drag", "scroll", "wait"):
+            rest = " ".join(rest.replace(",", " ").split())
+        return f"{verb.lower()} {rest}".strip()
 
     # ---- one line -----------------------------------------------------
     def _need(self, name: str) -> None:

@@ -21,7 +21,7 @@ def session_config(config: Config, options: Options) -> Config:
     changes: dict = {"dry_run": not options.execute}
     if not options.from_config_file:       # live defaults; a config file decides for itself
         changes.update(parser_lenient=True, settle_max_ms=400.0,
-                       retrieval_without_embeddings=True)
+                       retrieval_without_embeddings=True, max_inference_retries=2)
     if options.commands:
         changes["enabled_commands"] = COMMAND_SETS.get(
             options.commands, tuple(n.strip() for n in options.commands.split(",") if n.strip()))
