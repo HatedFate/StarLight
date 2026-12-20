@@ -1,4 +1,4 @@
-"""Serving with real vLLM or SGLang instead of the built-in simulator engine.
+"""Serving a model with vLLM or SGLang.
 
     probe      what is installed here (or on a remote machine): engines, model, GPUs
     plan       choose the engine and build its command line

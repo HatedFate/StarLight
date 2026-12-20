@@ -19,6 +19,11 @@ def pause_hint(note, error_detail: str | None = None, *, console: bool = False) 
         return None
     reason = str(note.ids.get("reason", ""))
     do = (lambda word: f"type `{word}`") if console else (lambda word: f"press {word.title()}")
+    if "abnormal_end_length" in reason:
+        return "the model's reply was cut off by the output limit (max_tokens) before it finished"
+    if reason.startswith("inference_failed:parse_"):
+        return ("the model's reply was not a valid command or response; "
+                + ("type `resume`" if console else "press Resume") + " to ask again")
     if reason.startswith("inference_failed") and error_detail:
         return f"server said: {error_detail}"
     if reason == "needs_approval":

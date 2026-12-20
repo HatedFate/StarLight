@@ -10,8 +10,8 @@ from starlight.providers.model import ModelClient, StreamError
 from starlight.core.records import Request
 from starlight.brain.context import ContextBuilder, Snapshot
 from starlight.capture.capturer import CaptureWorker
-from starlight.sim import SimulatedDesktop
-from starlight.sim import HttpServer, ScriptedModel
+from .sim import SimulatedDesktop
+from .sim import HttpServer, ScriptedModel
 
 
 def make_request(cfg, rid="req-1"):
@@ -23,7 +23,7 @@ def make_request(cfg, rid="req-1"):
 
 class HttpTests(unittest.IsolatedAsyncioTestCase):
     async def serve(self, policy, char_delay_s=0.0, api_key=None):
-        self.model = ScriptedModel(policy, "local-sim-vlm", char_delay_s=char_delay_s)
+        self.model = ScriptedModel(policy, "model", char_delay_s=char_delay_s)
         self.server = HttpServer(self.model, api_key=api_key)
         await self.server.start()
         self.url = f"http://127.0.0.1:{self.server.port}"
@@ -100,7 +100,7 @@ class HttpTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(await get("/health"), (200, {"status": "ok"}))
         status, models = await get("/v1/models")
-        self.assertEqual((status, models["data"][0]["id"]), (200, "local-sim-vlm"))
+        self.assertEqual((status, models["data"][0]["id"]), (200, "model"))
         self.assertEqual((await get("/nope"))[0], 404)
 
 

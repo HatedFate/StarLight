@@ -7,6 +7,15 @@ from pathlib import Path
 
 from starlight.app.session import Session, Settings
 
+from .sim import simulated_session
+
+
+async def fake_backend(settings, api_key, check):
+    """Stands in for a model server and a desktop, so the app's own code can be driven
+    end to end. Not part of StarLight."""
+    config, desktop, transport, model, extras = simulated_session()
+    return config, transport, model.shutdown, None if check else desktop, extras
+
 
 def collect(events, until, timeout_s=10.0, on_event=None):
     seen, deadline = [], time.time() + timeout_s
@@ -38,10 +47,11 @@ class SettingsTests(unittest.TestCase):
             path.write_text("{not json")
             self.assertEqual(Settings.load(path), Settings())
             path.write_text('{"source": "teleport", "unknown": 1}')
-            self.assertEqual(Settings.load(path).source, "simulator")
+            self.assertEqual(Settings.load(path).source, "server")
 
     def test_problems_are_reported_before_anything_starts(self):
         self.assertIsNone(Settings().problem())
+        self.assertIn("ws://", Settings(server="node:8700").problem())
         self.assertIn("address", Settings(source="endpoint", endpoint="gpu1:8000").problem())
         self.assertIn("model", Settings(source="endpoint").problem())
         self.assertIn("key", Settings(source="provider", model="m").problem())
@@ -68,7 +78,7 @@ class SettingsTests(unittest.TestCase):
 class SessionTests(unittest.TestCase):
     def setUp(self):
         self.events = queue.Queue()
-        self.session = Session(lambda kind, text: self.events.put((kind, text)))
+        self.session = Session(lambda kind, text: self.events.put((kind, text)), fake_backend)
         self.addCleanup(self.session.shutdown)
 
     def test_simulator_session_runs_a_task_and_ends(self):
@@ -87,17 +97,24 @@ class SessionTests(unittest.TestCase):
         self.session.check(Settings())
         kind, text = collect(self.events, lambda e: e[0] == "check")[-1]
         self.assertIn("stream:      completed", text)
-        self.session.check(Settings(source="endpoint", endpoint="http://127.0.0.1:9", model="m"))
+        real = Session(lambda kind, text: self.events.put((kind, text)))   # no stand-in
+        self.addCleanup(real.shutdown)
+        real.check(Settings(source="endpoint", endpoint="http://127.0.0.1:9", model="m"))
+        kind, text = collect(self.events, lambda e: e[0] == "check")[-1]
+        self.assertIn("reached:     no", text)
+        real.check(Settings(source="server", server="ws://127.0.0.1:9"))
         kind, text = collect(self.events, lambda e: e[0] == "check")[-1]
         self.assertIn("reached:     no", text)
 
     def test_a_session_that_cannot_start_says_why(self):
         # No real desktop adapter is created here: an unknown provider fails first.
-        self.session.start(Settings(source="provider", provider="nope", model="m"), "k")
+        real = Session(lambda kind, text: self.events.put((kind, text)))   # no stand-in
+        self.addCleanup(real.shutdown)
+        real.start(Settings(source="provider", provider="nope", model="m"), "k")
         seen = collect(self.events, lambda e: e == ("running", "0"))
         self.assertTrue(any(kind == "error" and "unknown provider" in text
                             for kind, text in seen))
-        self.assertFalse(self.session.running)
+        self.assertFalse(real.running)
 
     def test_shutdown_is_safe_at_any_time(self):
         self.session.start(Settings())
@@ -182,7 +199,7 @@ class WindowTests(unittest.TestCase):
             self.skipTest(f"no window system: {error}")
         self.root.withdraw()
         from starlight.app.window import Window
-        self.window = Window(self.root, Settings())
+        self.window = Window(self.root, Settings(), fake_backend)
         self.addCleanup(self._close)
 
     def _close(self):
@@ -237,18 +254,19 @@ class WindowTests(unittest.TestCase):
     def test_rows_follow_the_source(self):
         window = self.window
         shown = lambda: {k for k, (_, w) in window.rows.items() if w.winfo_manager()}
-        self.assertEqual(shown(), {"source"})
-        for index, expected in ((1, {"source", "server", "api_key"}),
-                                (2, {"source", "endpoint", "model", "api_key", "key_env"}),
-                                (3, {"source", "provider", "model", "api_key", "key_env"}),
-                                (4, {"source", "model", "host"})):
+        self.assertEqual(shown(), {"source", "server", "api_key"})    # opens on the server
+        self.assertEqual(len(window.source_box.cget("values")), 4)    # and offers no simulator
+        for index, expected in ((0, {"source", "server", "api_key"}),
+                                (1, {"source", "endpoint", "model", "api_key", "key_env"}),
+                                (2, {"source", "provider", "model", "api_key", "key_env"}),
+                                (3, {"source", "model", "host"})):
             window.source_box.current(index)
             window._on_source()
             self.assertEqual(shown(), expected)
         self.assertEqual(str(window.task_entry.cget("state")), "disabled")
 
     def test_missing_fields_are_explained_not_started(self):
-        self.window.source_box.current(2)
+        self.window.source_box.current(1)
         self.window._on_source()
         self.window.vars["endpoint"].set("gpu1")
         self.window.on_start()
@@ -273,7 +291,7 @@ class WindowTests(unittest.TestCase):
         window.on_start()                                    # End session
         self.pump(lambda: not window.running)
         self.assertEqual(str(window.start_button.cget("text")), "Start session")
-        self.assertTrue(str(window.status.cget("text")).startswith("No session running"))
+        self.assertIn("No session running", str(window.status.cget("text")))
 
 
 if __name__ == "__main__":

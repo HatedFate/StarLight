@@ -5,10 +5,10 @@ import unittest
 from starlight.cli import main
 from starlight.core.clock import SystemClock
 from starlight.core.config import Config
-from starlight.capture.memory import HashingEmbedder
+from .sim import HashingEmbedder
 from starlight.core.records import Mode
 from starlight.runtime import Runtime
-from starlight.sim import (OraclePolicy, ScriptedPolicy, SimulatedDesktop,
+from .sim import (OraclePolicy, ScriptedPolicy, SimulatedDesktop,
                                focus_completion_check, make_local_transport)
 
 
@@ -128,11 +128,12 @@ class EndToEndTests(unittest.IsolatedAsyncioTestCase):
 
 
 class EntryPointTests(unittest.TestCase):
-    def test_simulate_exits_zero(self):
-        self.assertEqual(main(["--simulate"]), 0)
-
-    def test_without_simulate_refuses(self):
+    def test_no_arguments_explains_what_to_give(self):
         self.assertEqual(main([]), 2)
+
+    def test_there_is_no_simulation_mode(self):
+        with self.assertRaises(SystemExit):
+            main(["--simulate"])
 
 
 if __name__ == "__main__":

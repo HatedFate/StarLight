@@ -5,8 +5,7 @@ validated command per model request.
 
 The model is served by **vLLM or SGLang**, chosen automatically, on this
 machine by default or on a remote server you name. A hosted API (GPT, Claude,
-Gemini) can be used instead with your own key. An offline simulator (a fake
-desktop and a scripted model) needs no API key, GPU or desktop permission.
+Gemini) can be used instead with your own key.
 
 ## Install
 
@@ -26,7 +25,7 @@ pip install ".[sglang]"       # optional, Linux with a GPU: the alternative engi
 starlight-app                 # or: python -m starlight.app
 ```
 
-One window: choose where the model runs (the offline simulator, a server that
+One window: choose where the model runs (a StarLight server, a model server that
 is already running, a hosted API, or launch vLLM/SGLang), press **Check
 connection**, then **Start session** and type a task. A line typed during a
 task corrects it. **Stop** or Esc pauses; **Resume** and **Approve** continue.
@@ -76,7 +75,7 @@ On macOS the app itself needs Screen Recording and Accessibility permission
 (System Settings > Privacy & Security) before it can watch or control the
 screen.
 
-## Run
+## Tests
 
 From the project root, with Python 3.11 or newer and nothing installed:
 
@@ -84,20 +83,11 @@ From the project root, with Python 3.11 or newer and nothing installed:
 python -m unittest discover -s tests -t .
 ```
 
-Simulation, PowerShell:
+The tests drive the real session code against a fake desktop and a scripted
+model that live in `tests/sim/`. StarLight itself has no simulation mode: every
+way of running it uses a real desktop and a real model.
 
-```
-$env:PYTHONPATH='src'; python -m starlight --simulate
-```
-
-Simulation, bash:
-
-```
-PYTHONPATH=src python -m starlight --simulate
-```
-
-Add `--task "Focus Search"` (repeatable) to choose tasks, and
-`--config config.example.json` to load settings. After `pip install -e .` the
+`--config config.example.json` loads settings. After `pip install -e .` the
 `PYTHONPATH` setting is not needed.
 
 ## Layout
@@ -137,10 +127,6 @@ src/starlight/
 
   runtime.py              one running session: workers, event routing, effects
   check.py                connectivity check
-  sim/                    the offline simulator
-    desktop.py            simulated desktop: a field, a button, a dialog
-    policies.py           scripted stand-ins for a vision model
-    model.py              a scripted model behind the OpenAI streaming format, and its HTTP server
 
   protocol/               messages between a PC-side client and a StarLight server
   server/                 the session next to the model (`starlight-server`)
@@ -161,6 +147,7 @@ src/starlight/
 packaging/                build a double-clickable app for this OS
 docs/TESTING.md           what is tested, and how to test what is not
 tests/                    unittest suite (also discoverable by pytest)
+  sim/                    test support only: a fake desktop and a scripted model
 ```
 
 To add something: a new command touches `core/records.py`, `core/commands.py`,
@@ -289,7 +276,7 @@ open "target"           done "summary"
   element list the focused field must be the one the model saw.
 - `hold`: modifier keys only. Every stop, pause and exit releases what is held.
 - `focus #N`, `press #N`, `type #N`: need an accessibility element list. Only
-  the simulator provides one today, so the real adapters do not offer them.
+  the tests' fake desktop provides one today, so the real adapters do not offer them.
 - Each command is verified on a later frame before the next request: a click
   by its target's change, typing by the field's value, everything else by a
   visible change. No visible change within the deadline pauses the session
@@ -328,7 +315,7 @@ on the server. Input that was already sent is never replayed.
 
 ## Current limits
 
-- Tested here: the full suite, the simulator, the agent loop against a model
+- Tested here: the full suite, the agent loop against a model
   server in another process over a non-loopback address, and the transport
   against the real OpenAI and Gemini endpoints up to their key check. No real
   key, GPU server or model was available, so no real model reply has been
@@ -340,18 +327,18 @@ on the server. Input that was already sent is never replayed.
 - Windows and Linux adapters have never been executed. Linux is X11 only;
   Wayland is refused.
 - No adapter has an accessibility tree yet, so element commands, focus checks
-  before typing and dialog detection work only in the simulator. A real dialog
+  before typing and dialog detection work only in the tests. A real dialog
   is seen as a changed foreground window or changed pixels.
 - Primary display only on every OS.
 - Retrieval without an embedding model ranks earlier screens by recency and
   amount of change, not by meaning.
 - Not implemented from the catalog: the overlay commands (point, circle,
   arrow, highlight, clear), say, inspect, find, check and the task list.
-- Offline, the model is a scripted policy. That validates control flow only,
+- The automated tests use a scripted model. That validates control flow only,
   not model quality, speed or cache reuse.
 - Real vLLM, SGLang and ssh launch
   have never been run from this code; `vllm serve` is invoked as
   `python -m vllm.entrypoints.cli.main serve`, which was not verified.
-- `dry_run` defaults to true. The simulator turns it off for its fake desktop.
+- `dry_run` defaults to true.
 - Field names differ from the specification in one place: `Geometry` splits
   `scale` into `resize_xy` and `pixels_per_os_unit_xy`.

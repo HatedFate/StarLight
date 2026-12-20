@@ -34,20 +34,6 @@ class Transport(Protocol):
     def post_stream(self, path: str, payload: dict, request_id: str) -> AsyncIterator[bytes]: ...
 
 
-class InProcessTransport:
-    """Calls a serving object (the simulator's scripted model) directly. No sockets."""
-
-    def __init__(self, serving) -> None:
-        self.serving = serving
-
-    async def post_stream(self, path: str, payload: dict, request_id: str) -> AsyncIterator[bytes]:
-        if path != CHAT_PATH:
-            raise StreamError(f"unknown path {path}")
-        async with aclosing(self.serving.chat_completions(payload, request_id)) as body:
-            async for chunk in body:
-                yield chunk
-
-
 class SSEDecoder:
     """Splits a byte stream into complete server-sent events and returns their data."""
 

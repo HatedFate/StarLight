@@ -31,6 +31,7 @@ _MOVE = re.compile(f"move {_N} {_N}")
 # The count is written x2, but models often write a bare 2 ("click 40 80 left 1"): both
 # are accepted.
 _CLICK = re.compile(f"click {_N} {_N}(?: (left|right|middle))?(?: x?([1-3]))?")
+_PARTIAL_RESPONSE = re.compile(r'\{\s*"response"\s*:\s*"', re.IGNORECASE)
 _CALL = re.compile(r"([A-Za-z_]+)\s*\((.*)\)")
 _DOUBLE = re.compile(f"double {_N} {_N}")
 _DRAG = re.compile(f"drag {_N} {_N} {_N} {_N}")
@@ -144,6 +145,14 @@ class CommandParser:
                 return None                           # still arriving
             self.closed = True
             self.rejected_line = text
+            if delta.finish_reason == "length":
+                # Cut off by the output limit. Half a command is never run, but talk that
+                # was cut short can still be shown: it sends nothing to the desktop.
+                spoken = _PARTIAL_RESPONSE.match(text)
+                words = self._partial_string(text[spoken.end():]) if spoken else ""
+                if words:
+                    self.accepted_line, self.rejected_line = text, None
+                    return Say(words + " ...")
             if delta.finish_reason != "stop":
                 raise ParseError(f"abnormal_end_{delta.finish_reason}") from None
             raise ParseError("bad_json") from None
@@ -168,6 +177,16 @@ class CommandParser:
             command = self._parse(self._closest(line) if self.lenient else line)
         self.accepted_line, self.rejected_line = text[:end], None
         return command
+
+    @staticmethod
+    def _partial_string(body: str) -> str:
+        """The readable part of a JSON string that was cut off before its closing quote."""
+        for cut in range(len(body), 0, -1):          # drop a dangling escape, if any
+            try:
+                return json.loads('"' + body[:cut] + '"').strip()
+            except ValueError:
+                continue
+        return ""
 
     @staticmethod
     def _from_fields(fields: dict) -> str | None:

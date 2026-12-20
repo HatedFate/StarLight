@@ -7,8 +7,8 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 
-from ..core.clock import Clock
-from ..core.records import (Click, Command, Drag, Focus, Frame, Geometry, Hold, Image, Move, Observation,
+from starlight.core.clock import Clock
+from starlight.core.records import (Click, Command, Drag, Focus, Frame, Geometry, Hold, Image, Move, Observation,
                       Open, Press, PressElement, Release, Scroll, Type, TypeElement, UIElement)
 
 _BACKGROUND, _INPUT, _INPUT_FOCUSED, _BUTTON, _EXTRA, _DIALOG, _OK = 32, 200, 250, 140, 170, 90, 230

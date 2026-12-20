@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 
-from ..core.records import Frame
+from starlight.core.records import Frame
 
 
 class ScriptedPolicy:
@@ -51,8 +51,9 @@ class OraclePolicy:
 
         match = re.match(r"\s*(focus|click)\s+(.+?)[.!]?\s*$", instruction[1], re.IGNORECASE)
         if not match:                       # not a task this stand-in can do: say so
-            return json.dumps({"response": "This simulator only understands \"Focus <name>\" "
-                               "and \"Click <name>\", for example: Focus Search."}) + "\n"
+            return json.dumps({"response": "(simulator, not a real model) I only know two "
+                                           "tasks: Focus Search, and Click Go. Change "
+                                           "\"Runs on\" to talk to the real model."}) + "\n"
         verb, wanted = match[1].lower(), match[2].strip().lower()
         target = next((e for e in elements if e[1].lower() == wanted), None)
         if target is None:

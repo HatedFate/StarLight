@@ -1,11 +1,11 @@
 """HTTP transport for any OpenAI-compatible streaming endpoint.
 
-Works against vLLM, SGLang, the simulator's scripted model, and hosted APIs that
+Works against vLLM, SGLang and hosted APIs that
 expose the OpenAI chat-completions format. It uses asyncio streams and the
 standard library only, so it behaves the same on every OS.
 
 Closing the returned stream closes the connection. That is the cancellation
-signal: vLLM, SGLang and the scripted model abort a request whose client
+signal: vLLM and SGLang abort a request whose client
 disconnected. Because every request ends by closing its connection, a
 connection cannot be reused; instead the next one is opened ahead of time
 (TCP and TLS handshake done) while the current request runs, so a request

@@ -1,6 +1,5 @@
 """The command line: `starlight` / `python -m starlight`.
 
-    --simulate           the offline demo: simulated desktop, scripted model
     --check              one tiny request to the model; reports how far it got
     --desktop NAME       a live session on this computer (a dry run unless --execute)
 
@@ -11,44 +10,13 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import json
 import sys
 
 from .bootstrap import DESKTOPS, connect, make_desktop, remote_session, session_config
 from .core.config import Config
 from .notices import format_notice, pause_hint
 from .options import Options
-from .core.records import Mode
 from .runtime import Runtime
-
-
-async def simulate(config: Config, tasks: list[str]) -> int:
-    from .sim import simulated_session
-
-    config, desktop, transport, model, extras = simulated_session(config)
-    runtime = Runtime(config, desktop, transport, **extras,
-                      on_notify=lambda note: print("  " + format_notice(note)))
-    runner = asyncio.create_task(runtime.run())
-    ok = True
-    try:
-        for task in tasks:
-            print(f"task: {task}")
-            runtime.instruct(task)
-            settled = await runtime.wait_until(lambda: runtime.settled, timeout_s=15)
-            mode = runtime.mode
-            if not settled or mode is not Mode.IDLE:
-                print(f"  not completed: mode={mode.value} "
-                      f"reason={runtime.pause_reason}")
-                ok = False
-                break
-        print(f"OS inputs sent: {len(desktop.inputs())}")
-        print(json.dumps(runtime.metrics.summary(), indent=2))
-        print(f"scripted model: requests={model.requests} aborted={model.aborted}")
-    finally:
-        runtime.close()
-        await runner
-        await model.shutdown()
-    return 0 if ok else 1
 
 
 async def check(config: Config, options: Options) -> int:
@@ -121,11 +89,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     parser = argparse.ArgumentParser(
         prog="starlight", epilog="Arguments after a bare -- are passed to vLLM or SGLang.")
-    parser.add_argument("--simulate", action="store_true",
-                        help="run offline against the simulated desktop and a scripted model")
     parser.add_argument("--config", help="path to a JSON config file")
-    parser.add_argument("--task", action="append",
-                        help='task text, repeatable (default: "Focus Search" then "Click Go")')
     parser.add_argument("--desktop", choices=DESKTOPS,
                         help="drive a real desktop; auto picks the adapter for this OS")
     parser.add_argument("--execute", action="store_true",
@@ -192,9 +156,6 @@ def main(argv: list[str] | None = None) -> int:
         except (ServeError, ValueError, RuntimeError, PermissionError) as error:
             print(f"cannot start: {error}", file=sys.stderr)
             return 2
-    if not args.simulate:
-        print("Use --simulate, --check, or --desktop with --server, --model, --endpoint or "
-              "--provider.",
-              file=sys.stderr)
-        return 2
-    return asyncio.run(simulate(config, args.task or ["Focus Search", "Click Go"]))
+    print("Use --check, or --desktop with --server, --model, --endpoint or --provider.",
+          file=sys.stderr)
+    return 2

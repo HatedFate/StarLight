@@ -66,7 +66,7 @@ def parse_messages(raw) -> ChatContext:
 
 
 class ScriptedModel:
-    def __init__(self, policy: Callable[[ChatContext], str], model_name: str = "local-sim-vlm",
+    def __init__(self, policy: Callable[[ChatContext], str], model_name: str = "model",
                  *, char_delay_s: float = 0.0) -> None:
         """char_delay_s is the pause before each character of the reply, to imitate a
         slow model. The reply is streamed one character per chunk, so a command always

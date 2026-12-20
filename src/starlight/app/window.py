@@ -22,11 +22,11 @@ STATUS = {"": "No session running. Press Start session.", "idle": "Ready for a t
 
 
 class Window:
-    def __init__(self, root: tk.Tk, settings: Settings | None = None) -> None:
+    def __init__(self, root: tk.Tk, settings: Settings | None = None, backend=None) -> None:
         self.root = root
         self.settings = settings or Settings.load()
         self.events: queue.Queue = queue.Queue()
-        self.session = Session(lambda kind, text: self.events.put((kind, text)))
+        self.session = Session(lambda kind, text: self.events.put((kind, text)), backend)
         self.running = False
         self.mode = ""
         self.listening = False
@@ -189,8 +189,7 @@ class Window:
         """Show the rows that apply, and enable what can be used right now."""
         source = SOURCES[max(0, self.source_box.current())]
         provider = self.vars["provider"].get()
-        visible = {"simulator": ("source",),
-                   "server": ("source", "server", "api_key"),
+        visible = {"server": ("source", "server", "api_key"),
                    "endpoint": ("source", "endpoint", "model", "api_key", "key_env"),
                    "provider": ("source", "provider", "model", "api_key", "key_env"),
                    "launch": ("source", "model", "host")}[source]
@@ -214,8 +213,7 @@ class Window:
             self.rows[key][1].configure(state=editing)
         self.rows["api_key"][0].configure(text="Server token" if source == "server"
                                           else "API key")
-        simulator = source == "simulator"
-        self.execute_box.configure(state="disabled" if self.running or simulator else "normal")
+        self.execute_box.configure(state="disabled" if self.running else "normal")
         self.history_box.configure(state=editing)
         self.check_button.configure(state=editing)
         self.start_button.configure(text="End session" if self.running else "Start session")
@@ -228,8 +226,8 @@ class Window:
         self.approve_button.configure(state=paused)
         self.send_button.configure(text="Send" if self.mode in ("", "idle", "closed")
                                    else "Correct")
-        self.status.configure(text=STATUS.get(self.mode, self.mode) if self.running
-                              else STATUS[""])
+        status = STATUS.get(self.mode, self.mode) if self.running else STATUS[""]
+        self.status.configure(text=status)
 
     # ---- actions ------------------------------------------------------
     def say(self, text: str) -> None:
@@ -261,8 +259,6 @@ class Window:
         settings = self._valid()
         if settings is None:
             return
-        if settings.source == "simulator":
-            settings.execute = False
         if settings.execute and not messagebox.askokcancel(
                 "Send real input?",
                 "StarLight will move the pointer, click and type on this computer.\n\n"
