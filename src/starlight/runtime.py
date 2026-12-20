@@ -1,4 +1,8 @@
-"""Runtime: starts the workers, routes events to the controller and carries out its effects.
+"""The session loop: routes events to the controller and carries out its effects.
+
+`SessionLoop` is the part that is the same wherever the session runs. `Runtime` is the
+all-on-one-computer version: it owns the screen capture and the gate. The server version
+(server/session.py) sends those two jobs over the wire to the PC instead.
 
 Everything that decides runs on one asyncio loop. Stop and close jump the
 queue. Frames are coalesced into one slot so a fast capture rate can never
@@ -27,22 +31,32 @@ from .providers.model import ModelClient, Transport
 from .core.records import Mode
 
 
-class Runtime:
-    def __init__(self, config: Config, desktop: Desktop, transport: Transport, *,
-                 clock: Clock | None = None, embedder=None, completion_check=None,
-                 permission=None, on_notify: Callable[[Notify], None] | None = None) -> None:
+def took_over(desktop, config: Config, watch_from: float) -> bool:
+    """Did the user touch the mouse or keyboard after our own last input? `watch_from` is
+    the time.monotonic() of the user's last typed instruction, which does not count."""
+    idle = getattr(desktop, "user_idle_s", lambda: None)()
+    if idle is None:
+        return False
+    ours = max(watch_from, getattr(desktop, "last_input_s", 0.0))
+    return time.monotonic() - idle > ours + config.takeover_grace_s
+
+
+class SessionLoop:
+    """Controller, model client, timers and the event queue. Subclasses say how an action
+    is dispatched, how a fresh frame is requested and which background workers run."""
+
+    def __init__(self, config: Config, transport: Transport, gate, memory: FrameMemory, *,
+                 clock: Clock, metrics: Metrics, completion_check=None, session_id=None,
+                 on_notify: Callable[[Notify], None] | None = None) -> None:
         self.cfg = config
-        self.clock = clock or SystemClock()
-        self.desktop = desktop
-        self.metrics = Metrics()
+        self.clock = clock
+        self.metrics = metrics
         self.log = EventLog(config.log_path)
-        self.memory = FrameMemory(config, embedder, self.metrics)
-        self.gate = Gate(desktop, self.memory, self.clock, config,
-                         permission=permission, metrics=self.metrics)
+        self.memory = memory
+        self.gate = gate
         self.controller = Controller(config, self.clock, self.gate, self.memory,
                                      ContextBuilder(config), metrics=self.metrics,
-                                     completion_check=completion_check)
-        self.capture = CaptureWorker(desktop, self.clock, config)
+                                     completion_check=completion_check, session_id=session_id)
         self.model = ModelClient(transport, config)
         self.on_notify = on_notify
 
@@ -53,7 +67,46 @@ class Runtime:
         self._changed = asyncio.Event()
         self._embed_wake = asyncio.Event()
         self._timers: dict[tuple[str, str], asyncio.Task] = {}
-        self._watch_from = time.monotonic()
+
+    # ---- what a subclass provides -------------------------------------
+    def _dispatch(self, effect: Dispatch) -> list:
+        """Carry out a Dispatch effect. Returns further effects (the local gate answers
+        at once; a remote one answers later with a ReceiptEvent)."""
+        raise NotImplementedError
+
+    def _refresh(self) -> None:
+        """Ask for a fresh frame now."""
+        raise NotImplementedError
+
+    def _workers(self) -> list:
+        """Coroutines to run beside the loop."""
+        return [self._embed_loop()]
+
+    def _mode_changed(self) -> None:
+        """Called after every event."""
+
+    async def _release(self) -> None:
+        """Let go of whatever the subclass holds, at shutdown."""
+
+    # ---- state the front ends read ------------------------------------
+    @property
+    def mode(self) -> Mode:
+        return self.controller.mode
+
+    @property
+    def pause_reason(self) -> str | None:
+        return self.controller.pause_reason
+
+    @property
+    def error_detail(self) -> str | None:
+        """The model server's own message for the last failed request, if it sent one."""
+        return self.model.last_error_detail
+
+    @property
+    def settled(self) -> bool:
+        """No task is in flight: the session is idle or paused and nothing is queued."""
+        return (self.controller.mode in (Mode.IDLE, Mode.PAUSED, Mode.CLOSED)
+                and not self._normal and not self._urgent)
 
     # ---- input --------------------------------------------------------
     def post(self, event) -> None:
@@ -68,54 +121,8 @@ class Runtime:
             self._normal.append(event)
         self._wake.set()
 
-    def instruct(self, text: str, use_history: bool = False) -> None:
-        self._user_spoke()
-        self.post(Instruction(text, use_history))
-
-    def correct(self, text: str) -> None:
-        self._user_spoke()
-        self.post(Correction(text))
-
-    def approve(self) -> None:
-        """Approve the one action that paused the session with needs_approval, and resume."""
-        self._user_spoke()
-        self.gate.approve_next()
-        self.post(Resume())
-
-    def _user_spoke(self) -> None:
-        # Typing an instruction is user input too; it must not count as a takeover.
-        self._watch_from = time.monotonic()
-
-    def _check_takeover(self) -> None:
-        """Pause when the user touched the mouse or keyboard after our own last input."""
-        if not self.cfg.detect_takeover or self.cfg.dry_run:
-            return
-        if self.controller.mode in (Mode.IDLE, Mode.PAUSED, Mode.CLOSED):
-            return
-        idle = getattr(self.desktop, "user_idle_s", lambda: None)()
-        if idle is None:
-            return
-        last_user = time.monotonic() - idle
-        ours = max(self._watch_from, getattr(self.desktop, "last_input_s", 0.0))
-        if last_user > ours + self.cfg.takeover_grace_s:
-            self.metrics.count("takeovers")
-            self.stop("takeover")
-
-    def stop(self, reason: str = "stop") -> None:
-        self.post(Stop(reason, self.clock.now()))
-
-    def resume(self) -> None:
-        self._user_spoke()
-        self.post(Resume())
-
     def close(self) -> None:
         self.post(Close())
-
-    @property
-    def settled(self) -> bool:
-        """No task is in flight: the session is idle or paused and nothing is queued."""
-        return (self.controller.mode in (Mode.IDLE, Mode.PAUSED, Mode.CLOSED)
-                and not self._normal and not self._urgent)
 
     async def wait_until(self, predicate: Callable[[], bool], timeout_s: float = 10.0) -> bool:
         """Wait until predicate() holds after some event. False on timeout."""
@@ -134,8 +141,7 @@ class Runtime:
 
     # ---- main loop ----------------------------------------------------
     async def run(self) -> None:
-        workers = [asyncio.create_task(self._capture_loop(), name="capture"),
-                   asyncio.create_task(self._embed_loop(), name="embed")]
+        workers = [asyncio.create_task(job) for job in self._workers()]
         try:
             while self.controller.mode is not Mode.CLOSED:
                 event = self._next_event()
@@ -162,8 +168,7 @@ class Runtime:
             if isinstance(effect, Dispatch):
                 while self._urgent:               # a stop beats a queued dispatch
                     effects.extend(self.controller.handle(self._urgent.popleft()))
-                receipt = self.gate.dispatch(effect.action, effect.frame)
-                effects.extend(self.controller.handle(ReceiptEvent(receipt)))
+                effects.extend(self._dispatch(effect))
             elif isinstance(effect, StartRequest):
                 self.model.start(effect.request,
                                  lambda delta: self.post(DeltaEvent(delta)),
@@ -172,14 +177,14 @@ class Runtime:
                 self.model.cancel(effect.request_id)
                 self._cancel_timer(("request", effect.request_id))
             elif isinstance(effect, RequestRefresh):
-                self.capture.request_refresh()
+                self._refresh()
             elif isinstance(effect, SetTimer):
                 self._set_timer(effect)
             elif isinstance(effect, Notify):
                 self.log.add(self.clock.now(), effect.kind, effect.ids)
                 if self.on_notify is not None:
                     self.on_notify(effect)
-        self.capture.active = self.controller.mode not in (Mode.IDLE, Mode.PAUSED, Mode.CLOSED)
+        self._mode_changed()
         self._changed.set()
 
     # ---- timers -------------------------------------------------------
@@ -199,13 +204,12 @@ class Runtime:
             task.cancel()
 
     # ---- workers ------------------------------------------------------
-    async def _capture_loop(self) -> None:
-        async for frame in self.capture.frames():
-            self.memory.put(frame)
-            self.metrics.count("frames")
-            self._check_takeover()
-            self._embed_wake.set()
-            self.post(FrameEvent(frame))
+    def accept_frame(self, frame) -> None:
+        """A new frame: publish it to memory and to the controller."""
+        self.memory.put(frame)
+        self.metrics.count("frames")
+        self._embed_wake.set()
+        self.post(FrameEvent(frame))
 
     async def _embed_loop(self) -> None:
         """Embeds retained history off the control path. Results for evicted frames are dropped."""
@@ -220,17 +224,91 @@ class Runtime:
     async def _shutdown(self, workers: list[asyncio.Task]) -> None:
         if self.controller.mode is not Mode.CLOSED:   # cancelled from outside: close properly
             self._process(Close())
-        self.capture.stop()
         tasks = workers + list(self._timers.values())
         self._timers.clear()
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         await self.model.close()
-        self.desktop.release_all()
+        await self._release()
         self.memory.clear()
         self._urgent.clear()
         self._normal.clear()
         self._frame = None
         self.log.flush()
         self._changed.set()
+
+
+class Runtime(SessionLoop):
+    """A whole session on one computer: capture, gate and controller together."""
+
+    def __init__(self, config: Config, desktop: Desktop, transport: Transport, *,
+                 clock: Clock | None = None, embedder=None, completion_check=None,
+                 permission=None, on_notify: Callable[[Notify], None] | None = None) -> None:
+        clock = clock or SystemClock()
+        metrics = Metrics()
+        memory = FrameMemory(config, embedder, metrics)
+        gate = Gate(desktop, memory, clock, config, permission=permission, metrics=metrics)
+        super().__init__(config, transport, gate, memory, clock=clock, metrics=metrics,
+                         completion_check=completion_check, on_notify=on_notify)
+        self.desktop = desktop
+        self.capture = CaptureWorker(desktop, self.clock, config)
+        self._watch_from = time.monotonic()
+
+    def _dispatch(self, effect: Dispatch) -> list:
+        receipt = self.gate.dispatch(effect.action, effect.frame)
+        return self.controller.handle(ReceiptEvent(receipt))
+
+    def _refresh(self) -> None:
+        self.capture.request_refresh()
+
+    def _workers(self) -> list:
+        return [self._capture_loop(), *super()._workers()]
+
+    def _mode_changed(self) -> None:
+        self.capture.active = self.controller.mode not in (Mode.IDLE, Mode.PAUSED, Mode.CLOSED)
+
+    async def _release(self) -> None:
+        self.capture.stop()
+        self.desktop.release_all()
+
+    async def _capture_loop(self) -> None:
+        async for frame in self.capture.frames():
+            self._check_takeover()
+            self.accept_frame(frame)
+
+    # ---- the user ------------------------------------------------------
+    def instruct(self, text: str, use_history: bool = False) -> None:
+        self._user_spoke()
+        self.post(Instruction(text, use_history))
+
+    def correct(self, text: str) -> None:
+        self._user_spoke()
+        self.post(Correction(text))
+
+    def approve(self) -> None:
+        """Approve the one action that paused the session with needs_approval, and resume."""
+        self._user_spoke()
+        self.gate.approve_next()
+        self.post(Resume())
+
+    def _user_spoke(self) -> None:
+        # Typing an instruction is user input too; it must not count as a takeover.
+        self._watch_from = time.monotonic()
+
+    def _check_takeover(self) -> None:
+        """Pause when the user touched the mouse or keyboard after our own last input."""
+        if not self.cfg.detect_takeover or self.cfg.dry_run:
+            return
+        if self.controller.mode in (Mode.IDLE, Mode.PAUSED, Mode.CLOSED):
+            return
+        if took_over(self.desktop, self.cfg, self._watch_from):
+            self.metrics.count("takeovers")
+            self.stop("takeover")
+
+    def stop(self, reason: str = "stop") -> None:
+        self.post(Stop(reason, self.clock.now()))
+
+    def resume(self) -> None:
+        self._user_spoke()
+        self.post(Resume())

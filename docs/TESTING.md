@@ -21,6 +21,7 @@ python -m unittest discover -s tests -t .
 | `tests/test_controls.py` | Every command: grammar, the shared adapter logic (click, drag, chords, held keys), the gate's rules and the verifier on the simulator; the macOS adapter's permission-free parts |
 | `tests/test_efficiency.py` | Frame dedup, retrieval without embeddings, cache-stable history labels, settle, idle capture rate, takeover, pre-opened connections, error messages, a silent server, readiness fallback |
 | `tests/test_app.py` | Voice routes (command transcripts, failures, per-OS choice), the mic button, app settings (no key on disk, never starts armed), the session thread, and a whole session driven through the window (skipped where there is no Tk or display) |
+| `tests/test_remote.py` | Conversation prompts (prefix growth, retry, starting afresh), the wire protocol, and a full session between a server and a PC-side client over a real WebSocket: local stop, stale and disabled commands rejected on the PC, dry run, disconnect, token, version, busy (the socket tests need `websockets`) |
 | `tests/test_layout.py` | The layer order: no module imports a higher layer, `core` stands alone, only adapters and the app touch OS or GUI libraries |
 | `tests/test_serve.py` | Model-installed check, engine choice, vLLM/SGLang/ssh command lines, start/wait/stop against a stand-in health server, provider keys and payloads, Claude translation against a fake SDK client |
 

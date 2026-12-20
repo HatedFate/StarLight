@@ -142,6 +142,11 @@ src/starlight/
     policies.py           scripted stand-ins for a vision model
     model.py              a scripted model behind the OpenAI streaming format, and its HTTP server
 
+  protocol/               messages between a PC-side client and a StarLight server
+  server/                 the session next to the model (`starlight-server`)
+  client/                 the PC's side of a remote session: frame upload, local gate
+  brain/conversation.py   one growing prompt per session, for server-held state
+
   options.py              what the user chose for one run
   bootstrap.py            Options -> config, desktop adapter, model connection
   notices.py              how notices read to a person
@@ -183,6 +188,25 @@ installed, whether the model is installed (a local path, or the Hugging Face
 cache with a config and resolvable weights) and which GPUs are visible. A
 model that is not installed is refused; `--allow-download` lets the engine
 fetch it. For `--host` the same check runs on that machine over ssh.
+
+To use a model on another machine (for example Qwen on a B200 node), see
+[docs/REMOTE_SERVER.md](docs/REMOTE_SERVER.md).
+
+### Stateful mode: the session on the server
+
+Instead of calling the model from the PC, the PC can stream the screen to a
+StarLight server that runs next to the model and holds the whole session. The
+PC keeps only capture, the safety gate and input. See
+[docs/STATEFUL_DESIGN.md](docs/STATEFUL_DESIGN.md).
+
+```
+starlight-server --endpoint http://127.0.0.1:8000 --model NAME --token-env TOKEN   # on the node
+starlight --desktop auto --server ws://127.0.0.1:8700 --token-env TOKEN            # on the PC
+```
+
+This needs `pip install "starlight[server]"` on the node and
+`pip install "starlight[remote]"` on the PC. It has been tested against a
+scripted model only.
 
 Engine choice: `--engine vllm|sglang` wins; otherwise the only installed
 engine is used; if both are installed, vLLM.

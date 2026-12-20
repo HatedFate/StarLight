@@ -14,6 +14,7 @@ from ..core.clock import Clock
 from ..core.commands import CommandParser, ParseError
 from ..core.config import Config
 from .context import ContextBuilder, ContextOverflow, Snapshot
+from .conversation import Conversation
 from .events import (CancelRequest, Close, Correction, DeltaEvent, Dispatch, FrameEvent,
                      Instruction, Notify, ReceiptEvent, RequestRefresh, Resume, SetTimer,
                      StartRequest, Stop, StreamFailed, TimerEvent)
@@ -34,6 +35,8 @@ class Controller:
                  context: ContextBuilder, *, metrics=None,
                  completion_check: CompletionCheck | None = None,
                  session_id: str | None = None) -> None:
+        """With config.conversation set, prompts are one growing conversation per session
+        (see conversation.py) instead of a fresh prompt per request."""
         self.cfg = config
         self.clock = clock
         self.gate = gate
@@ -42,6 +45,9 @@ class Controller:
         self.metrics = metrics
         self.completion_check = completion_check
         self.session_id = session_id or str(uuid.uuid4())
+        self.conversation = Conversation(config, self.session_id) if config.conversation \
+            else None
+        self._told = 0                              # timeline entries already in the conversation
 
         self.mode = Mode.IDLE
         self.pause_reason: str | None = None
@@ -84,6 +90,7 @@ class Controller:
         self.goal = ev.text
         self.use_history = ev.use_history
         self.timeline = []
+        self._told = -1                             # the next turn opens with the new task
         self.retries_used = self.wait_count = self.rejection_count = 0
         return self._enter_ready()
 
@@ -175,8 +182,16 @@ class Controller:
                                                           self.cfg.retrieval_k, now)
                             if f.id != frame.id)
         try:
-            prompt = self.context.build(
-                Snapshot(self.goal, tuple(self.timeline), frame, history, now))
+            if self.conversation is not None:
+                lines = [f"TASK: {' '.join(self.goal.split())}"] if self._told < 0 else []
+                lines += [f"{kind.upper()}: {' '.join(text.split())}"
+                          for kind, text in self.timeline[max(0, self._told):]]
+                prompt = self.conversation.add_user(lines, frame, goal=self.goal,
+                                                    timeline=self.timeline)
+                self._told = len(self.timeline)
+            else:
+                prompt = self.context.build(
+                    Snapshot(self.goal, tuple(self.timeline), frame, history, now))
         except ContextOverflow:
             return self._pause("context_overflow")
         request = Request(self.session_id, self.revision, str(uuid.uuid4()), frame.id, prompt,
@@ -208,6 +223,8 @@ class Controller:
         if command is None:
             return []
         request, frame = self.active, self.active_frame
+        if self.conversation is not None:
+            self.conversation.add_assistant(self.parser.accepted_line or "")
         effects: list = [CancelRequest(request.request_id)]   # close the stream; one line is enough
         self.active = self.active_frame = self.parser = None
         self.retries_used = 0

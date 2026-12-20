@@ -88,6 +88,8 @@ class Frame:
     modal_id: str | None
     thumbnail: bytes
     nbytes: int
+    encoded: bytes | None = None       # the image as it arrived over the wire, if it did
+    encoded_mime: str = ""             # reused for the model instead of encoding again
 
     def element_at(self, x: int, y: int) -> UIElement | None:
         for element in reversed(self.ui_map):      # last is topmost
@@ -256,6 +258,15 @@ class ExpectedEffect:
 
 
 @dataclass(frozen=True, slots=True)
+class Turn:
+    """One message of a conversation. A user turn may carry a frame, shown after its text."""
+
+    role: str                      # "user" or "assistant"
+    text: str
+    frame: Frame | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class Prompt:
     system: str
     task_text: str
@@ -264,6 +275,8 @@ class Prompt:
     current: Frame
     est_tokens: int
     max_tokens: int
+    turns: tuple[Turn, ...] = ()   # set in conversation mode; then it is the whole prompt
+    session_id: str | None = None  # lets the server keep this session's cache together
 
 
 @dataclass(frozen=True, slots=True)

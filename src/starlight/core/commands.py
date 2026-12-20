@@ -49,6 +49,27 @@ class ParseError(Exception):
     pass
 
 
+def parse_line(line: str, image_wh: tuple[int, int], enabled: tuple[str, ...]) -> "Command":
+    """Parse one complete command line in pixel coordinates. Raises ParseError."""
+    if "\n" in line or "\r" in line:
+        raise ParseError("not_one_line")
+    return CommandParser(image_wh, enabled)._parse(line)
+
+
+def command_enabled(command: "Command", enabled: tuple[str, ...]) -> bool:
+    """Is this parsed command one of the enabled ones? A two-click left click may come
+    from either `click ... x2` or `double`."""
+    name = {Move: "move", Drag: "drag", Scroll: "scroll", Type: "type", Press: "press",
+            Hold: "hold", Release: "release", Focus: "focus", PressElement: "press_element",
+            TypeElement: "type_element", Open: "open", Wait: "wait", Done: "done"}.get(
+                type(command))
+    if name is not None:
+        return name in enabled
+    if command.button == "left" and command.count == 2 and "double" in enabled:
+        return True
+    return "click" in enabled
+
+
 class CommandParser:
     def __init__(self, image_wh: tuple[int, int], enabled: tuple[str, ...],
                  max_bytes: int = 1024, *, coordinate_space: str = "pixel",
@@ -63,6 +84,7 @@ class CommandParser:
         self.coordinate_space = coordinate_space
         self.lenient = lenient
         self.closed = False
+        self.accepted_line: str | None = None     # the model's own text for the command
         self._buffer = ""
         self._next_seq = 0
 
@@ -93,7 +115,10 @@ class CommandParser:
         if not newline and delta.finish_reason != "stop":
             raise ParseError(f"abnormal_end_{delta.finish_reason}")
         line = line[:-1] if line.endswith("\r") else line
-        return self._parse(line.strip() if self.lenient else line)
+        line = line.strip() if self.lenient else line
+        command = self._parse(line)
+        self.accepted_line = line
+        return command
 
     # ---- one line -----------------------------------------------------
     def _need(self, name: str) -> None:

@@ -14,7 +14,7 @@ import asyncio
 import json
 import sys
 
-from .bootstrap import DESKTOPS, connect, make_desktop, session_config
+from .bootstrap import DESKTOPS, connect, make_desktop, remote_session, session_config
 from .core.config import Config
 from .notices import format_notice, pause_hint
 from .options import Options
@@ -35,10 +35,10 @@ async def simulate(config: Config, tasks: list[str]) -> int:
             print(f"task: {task}")
             runtime.instruct(task)
             settled = await runtime.wait_until(lambda: runtime.settled, timeout_s=15)
-            mode = runtime.controller.mode
+            mode = runtime.mode
             if not settled or mode is not Mode.IDLE:
                 print(f"  not completed: mode={mode.value} "
-                      f"reason={runtime.controller.pause_reason}")
+                      f"reason={runtime.pause_reason}")
                 ok = False
                 break
         print(f"OS inputs sent: {len(desktop.inputs())}")
@@ -72,14 +72,18 @@ async def live(config: Config, options: Options) -> int:
 
     def show(note) -> None:
         print("  " + format_notice(note))
-        hint = pause_hint(note, runtime.model.last_error_detail if runtime else None,
-                          console=True)
+        hint = pause_hint(note, runtime.error_detail if runtime else None, console=True)
         if hint:
             print("             " + hint)
 
     try:
-        config, transport, server = await connect(config, options)
-        runtime = Runtime(config, desktop, transport, on_notify=show)
+        if options.server:
+            runtime = remote_session(config, desktop, options, on_notify=show)
+            await runtime.connect()
+            print(f"connected to the StarLight server at {options.server}")
+        else:
+            config, transport, server = await connect(config, options)
+            runtime = Runtime(config, desktop, transport, on_notify=show)
         runner = asyncio.create_task(runtime.run())
         print("dry run: no input will be sent" if config.dry_run else "LIVE: input will be sent")
         print(f"commands: {', '.join(config.enabled_commands)}")
@@ -146,6 +150,10 @@ def build_parser() -> argparse.ArgumentParser:
                                         "or the model name at --provider / --endpoint")
     parser.add_argument("--provider", help="hosted API instead of a server: gpt, claude, gemini")
     parser.add_argument("--endpoint", help="base URL of a server that is already running")
+    parser.add_argument("--server", metavar="URL",
+                        help="a StarLight server (ws://HOST:8700) that runs the session next "
+                             "to the model; this computer only captures and acts")
+    parser.add_argument("--token-env", help="environment variable holding the server's token")
     parser.add_argument("--key-env", "--api-key-env", dest="key_env",
                         help="environment variable that holds the API key")
     parser.add_argument("--key-file", help="file whose first word is the API key")
@@ -158,6 +166,7 @@ def options_from_args(args, engine_args: list[str]) -> Options:
     return Options(
         provider=args.provider, endpoint=args.endpoint, model=args.model,
         chat_path=args.chat_path, key_env=args.key_env, key_file=args.key_file,
+        server=args.server, token_env=args.token_env,
         host=args.host, engine=args.engine, port=args.port, ssh_port=args.ssh_port,
         identity=args.identity, remote_python=args.remote_python,
         allow_download=args.allow_download, ready_timeout=args.ready_timeout,
@@ -184,7 +193,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"cannot start: {error}", file=sys.stderr)
             return 2
     if not args.simulate:
-        print("Use --simulate, --check, or --desktop with --model, --endpoint or --provider.",
+        print("Use --simulate, --check, or --desktop with --server, --model, --endpoint or "
+              "--provider.",
               file=sys.stderr)
         return 2
     return asyncio.run(simulate(config, args.task or ["Focus Search", "Click Go"]))

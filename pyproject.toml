@@ -17,10 +17,14 @@ vllm = ["vllm; sys_platform == 'linux'"]
 sglang = ["sglang[all]; sys_platform == 'linux'"]
 claude = ["anthropic>=1.0"]
 fast = ["pillow"]
+# A session whose brain runs on a StarLight server next to the model.
+remote = ["websockets>=13", "pillow"]
+server = ["websockets>=13", "pillow"]
 bundle = ["pyinstaller>=6.6"]
 
 [project.scripts]
 starlight = "starlight.cli:main"
+starlight-server = "starlight.server.__main__:main"
 
 [project.gui-scripts]
 starlight-app = "starlight.app.__main__:main"

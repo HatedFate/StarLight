@@ -5,6 +5,8 @@
     safety                  the gate
     brain                   the session controller and prompt builder
     runtime, check, sim     one running session
+    server, client          the two halves of a remote session; they share only
+                            core and protocol and never import each other
     options, bootstrap, notices, serve   choosing and starting what a session needs
     cli, app                the two front ends
 
@@ -15,7 +17,7 @@ import unittest
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parent.parent / "src"
-RANK = {"core": 0, "capture": 1, "act": 1, "providers": 1, "safety": 2, "brain": 3,
+RANK = {"core": 0, "protocol": 1, "server": 5, "client": 5, "capture": 1, "act": 1, "providers": 1, "safety": 2, "brain": 3,
         "runtime": 4, "check": 4, "sim": 4, "serve": 5, "options": 5, "bootstrap": 5,
         "notices": 5, "cli": 6, "app": 6, "__main__": 7, "__init__": 7}
 
@@ -51,6 +53,18 @@ class LayoutTests(unittest.TestCase):
                 if RANK.get(target, 0) > RANK[top]:
                     problems.append(f"{path.relative_to(SRC)} imports {name}")
         self.assertEqual(problems, [])
+
+    def test_client_and_server_never_import_each_other(self):
+        for side, other in (("client", "server"), ("server", "client")):
+            for path in sorted((SRC / "starlight" / side).rglob("*.py")):
+                for name in imports(path, "starlight"):
+                    self.assertFalse(name.startswith(f"starlight.{other}"),
+                                     f"{side}/{path.name} imports {name}")
+        for path in sorted((SRC / "starlight" / "protocol").rglob("*.py")):
+            for name in imports(path, "starlight"):
+                if name.startswith("starlight."):
+                    self.assertTrue(name.startswith(("starlight.core", "starlight.protocol")),
+                                    f"protocol/{path.name} imports {name}")
 
     def test_core_stands_alone(self):
         for path in sorted((SRC / "starlight" / "core").rglob("*.py")):
