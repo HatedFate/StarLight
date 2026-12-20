@@ -29,7 +29,8 @@ class Conversation:
         self.counter = counter or ByteTokenCounter(config.image_patch_px)
         self.system = system_prompt(config.enabled_commands,
                                     coordinate_space=config.coordinate_space,
-                                    open_targets=config.open_allowlist)
+                                    open_targets=config.open_allowlist,
+                                    reply_format=config.reply_format)
         self.turns: list[Turn] = []
         self._unanswered: list[str] = []    # the text lines of the last, unanswered user turn
         self.rebases = 0

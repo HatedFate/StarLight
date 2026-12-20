@@ -16,7 +16,7 @@ from ..capture.memory import FrameMemory
 from ..act.verify import center
 from ..core.keys import MODIFIERS, parse_chord
 from ..core.records import (Action, Done, ELEMENT_COMMANDS, Frame, Hold, Open, Press, Receipt,
-                       ReceiptStatus, Release, RequestKey, Type, TypeElement, Wait, points_of)
+                       ReceiptStatus, Release, RequestKey, Say, Type, TypeElement, Wait, points_of)
 
 # Returns "allow", "deny" or "ask". "ask" means the user must approve first.
 Permission = Callable[[Action, Frame], str]
@@ -84,7 +84,7 @@ class Gate:
         if action.request_key != self._expected:
             return self._reject(action, "stale_request")
         command = action.command
-        if isinstance(command, (Wait, Done)):
+        if isinstance(command, (Wait, Done, Say)):
             return self._reject(action, "not_dispatchable")
         reason = self._check_target(action, pinned)
         if reason:

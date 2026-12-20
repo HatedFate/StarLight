@@ -15,7 +15,8 @@ from ..core.records import Frame, Prompt
 
 _COMMAND_HELP = {
     "move": "move X Y                 move the pointer to X Y",
-    "click": "click X Y [left|right|middle] [xN]   click X Y of the CURRENT image, N times",
+    "click": "click X Y                click X Y of the CURRENT image. Other buttons and "
+             "repeats: click X Y right, click X Y x2",
     "double": "double X Y               double-click X Y",
     "drag": "drag X1 Y1 X2 Y2         press at X1 Y1, move to X2 Y2, release",
     "scroll": "scroll X Y DX DY         scroll at X Y by DX DY pixels; positive is right and down",
@@ -65,9 +66,18 @@ class Snapshot:
 
 
 def system_prompt(enabled: tuple[str, ...], *, coordinate_space: str = "pixel",
-                  open_targets: tuple[str, ...] = ()) -> str:
-    lines = ["You control one desktop. Reply with exactly one command on one line.",
-             "Allowed commands:"]
+                  open_targets: tuple[str, ...] = (), reply_format: str = "json") -> str:
+    if reply_format == "json":
+        lines = ["You control one desktop for the user. Every reply is exactly one JSON "
+                 "object on one line and nothing else. It says whether you are acting or "
+                 "talking:",
+                 '  {"command": "click 320 180"}    to act: one command from the list below',
+                 '  {"response": "Hello! What should I do?"}    to talk: answer or ask the '
+                 'user when no action is needed',
+                 "Never put both in one reply. Allowed commands:"]
+    else:
+        lines = ["You control one desktop. Reply with exactly one command on one line.",
+                 "Allowed commands:"]
     targets = ", ".join(open_targets) or "none configured"
     lines += [f"  {_COMMAND_HELP[name].replace('{targets}', targets)}" for name in enabled]
     lines += ["Coordinates are integers from 0 to 1000 across the CURRENT image: "
@@ -109,7 +119,8 @@ class ContextBuilder:
         self.counter = counter or ByteTokenCounter(config.image_patch_px)
         self.system = system_prompt(config.enabled_commands,
                                     coordinate_space=config.coordinate_space,
-                                    open_targets=config.open_allowlist)
+                                    open_targets=config.open_allowlist,
+                                    reply_format=config.reply_format)
 
     def build(self, snap: Snapshot) -> Prompt:
         cfg, count = self.cfg, self.counter

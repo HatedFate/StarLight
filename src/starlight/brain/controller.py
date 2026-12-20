@@ -6,6 +6,7 @@ Because it never awaits, every transition is atomic.
 """
 from __future__ import annotations
 
+import json
 import uuid
 from dataclasses import replace
 from typing import Callable
@@ -21,7 +22,7 @@ from .events import (CancelRequest, Close, Correction, DeltaEvent, Dispatch, Fra
 from ..safety.gate import Gate
 from ..capture.memory import FrameMemory
 from ..capture.imaging import distinct
-from ..core.records import (Action, Done, Frame, Mode, Receipt, ReceiptStatus, Request, Scroll, Wait,
+from ..core.records import (Action, Done, Frame, Mode, Receipt, ReceiptStatus, Request, Say, Scroll, Wait,
                       render)
 from ..act.verify import UnknownElement, check_effect, expected_effect
 
@@ -200,7 +201,8 @@ class Controller:
         self.parser = CommandParser(frame.geometry.model_wh, self.cfg.enabled_commands,
                                     self.cfg.parser_max_bytes,
                                     coordinate_space=self.cfg.coordinate_space,
-                                    lenient=self.cfg.parser_lenient)
+                                    lenient=self.cfg.parser_lenient,
+                                    reply_format=self.cfg.reply_format)
         self.mode = Mode.GENERATING
         self.gate.expect(request.key)
         if self.metrics is not None:
@@ -219,6 +221,16 @@ class Controller:
         try:
             command = self.parser.feed(ev.delta)
         except ParseError as error:
+            # Tell the model what was wrong, so the retry is a correction and not a repeat.
+            wrote = " ".join((self.parser.rejected_line or "").split())[:80]
+            self.timeline.append(("note", f"your reply {json.dumps(wrote)} was not a valid "
+                                          f"reply ({error}). " + (
+                                              'Reply with exactly one JSON object, for example: '
+                                              '{"command": "click 320 180"} or '
+                                              '{"response": "..."}'
+                                              if self.cfg.reply_format == "json" else
+                                              "Reply with exactly one command line in the "
+                                              "listed form, for example: click 320 180")))
             return self._inference_failed(f"parse_{error}")
         if command is None:
             return []
@@ -228,6 +240,15 @@ class Controller:
         effects: list = [CancelRequest(request.request_id)]   # close the stream; one line is enough
         self.active = self.active_frame = self.parser = None
         self.retries_used = 0
+
+        if isinstance(command, Say):
+            # The model is talking, not acting. Show it and hand the turn back to the user.
+            self.gate.expect(None)
+            self.goal = None
+            self.mode = Mode.IDLE
+            if self.metrics is not None:
+                self.metrics.count("replies")
+            return effects + [Notify("say", {"request_id": request.request_id}, command.text)]
 
         if not isinstance(command, (Wait, Done)):
             try:

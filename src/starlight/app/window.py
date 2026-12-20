@@ -16,7 +16,7 @@ from .voice import make_voice
 
 THUMBNAIL_WH = (192, 120)
 PROVIDERS = ("gpt", "claude", "gemini")
-STATUS = {"": "Not connected", "idle": "Ready for a task", "ready": "Looking at the screen",
+STATUS = {"": "No session running. Press Start session.", "idle": "Ready for a task", "ready": "Looking at the screen",
           "generating": "Deciding", "checking": "Checking the target", "waiting": "Waiting",
           "verifying": "Confirming the result", "paused": "Paused", "closed": "Session ended"}
 
@@ -327,8 +327,12 @@ class Window:
             self.say(text)
         elif kind == "check":
             self.say(text)
+            self.say("connection OK: press Start session to begin" if "reached:     yes" in text
+                     and "failed" not in text else "connection check failed (see above)")
         elif kind == "error":
             self.say(f"cannot start: {text}")
+            if "unauthorized" in text:
+                self.say("the server token is wrong or missing: paste it into Server token")
         elif kind == "running":
             self.running = text == "1"
             if not self.running:

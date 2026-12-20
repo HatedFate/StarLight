@@ -73,6 +73,7 @@ async def serve(args) -> int:
         from ..providers.http import HttpTransport
         config = Config(model=args.model, context_window=args.context_window,
                         coordinate_space=args.coordinates, parser_lenient=True,
+                        max_inference_retries=2,
                         retrieval_without_embeddings=True,
                         conversation_keep_frames=args.keep_frames,
                         reasoning_effort=args.reasoning_effort)

@@ -54,7 +54,7 @@ class ParserTests(unittest.TestCase):
                 'done "Search open"': Done("Search open"), "click 5 6\r": Click(5, 6)}
         for line, expected in good.items():
             self.assertEqual(feed(self.parser(), line + "\n"), expected, line)
-        bad = ["click 640 0", "click 0 360", "click -1 5", "click 01 5", "click 1", "click 1 2 3",
+        bad = ["click 640 0", "click 0 360", "click -1 5", "click 01 5", "click 1", "click 1 2 4",
                " click 1 2", "click  1 2", "Click 1 2", "wait 0", "wait 2001", "wait 1.5",
                "done Search", 'done "a" extra', "done 5", "type \"x\"", "rm -rf /", "", "```"]
         for line in bad:
@@ -197,7 +197,7 @@ class ContextTests(unittest.TestCase):
         self.assertEqual(len(roomy.history), 1)
         self.assertLessEqual(roomy.est_tokens, 8192)
 
-        tight = ContextBuilder(Config(context_window=1500)).build(snap)
+        tight = ContextBuilder(Config(context_window=1500, reply_format="line")).build(snap)
         self.assertEqual(tight.history, ())
         self.assertIn("earlier entries omitted", tight.task_text)
         self.assertIn("TASK: Focus Search", tight.task_text)
@@ -205,7 +205,7 @@ class ContextTests(unittest.TestCase):
         self.assertLessEqual(tight.est_tokens, 1500)
 
         with self.assertRaises(ContextOverflow):
-            ContextBuilder(Config(context_window=700)).build(snap)
+            ContextBuilder(Config(context_window=700, reply_format="line")).build(snap)
 
 
 class SSETests(unittest.TestCase):

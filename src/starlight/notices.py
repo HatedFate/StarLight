@@ -7,6 +7,8 @@ _SHOWN = ("status", "reason", "frame_id", "revision")
 
 def format_notice(note) -> str:
     """One line for a Notify effect. Never includes typed text or screenshots."""
+    if note.kind == "say":
+        return f"model: {note.text}"
     detail = " ".join(f"{key}={value}" for key, value in note.ids.items() if key in _SHOWN)
     return f"{note.kind:<10} {detail} {note.text}".rstrip()
 

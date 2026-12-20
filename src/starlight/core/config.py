@@ -65,6 +65,10 @@ class Config:
     conversation_keep_frames: int = 3      # frames carried into a fresh conversation
     conversation_rebase_fraction: float = 0.70   # start afresh past this share of the context
 
+    # What the model is asked to write. "json": one object per reply, which says whether
+    # it is acting or talking: {"command": "click 320 180"} or {"response": "Hello"}.
+    # A bare command line is still accepted. "line": the bare command line only.
+    reply_format: str = "json"
     parser_max_bytes: int = 1024
     parser_lenient: bool = False           # skip blank/code-fence lines before the command
     coordinate_space: str = "pixel"        # what the model answers in: pixel or norm1000
@@ -79,6 +83,8 @@ class Config:
             object.__setattr__(self, name, tuple(getattr(self, name)))
         if self.capture_hz <= 0 or self.ring_max_frames < 1 or self.ring_max_bytes < 1:
             raise ValueError("capture_hz, ring_max_frames and ring_max_bytes must be positive")
+        if self.reply_format not in ("json", "line"):
+            raise ValueError("reply_format must be json or line")
         if self.coordinate_space not in ("pixel", "norm1000"):
             raise ValueError("coordinate_space must be pixel or norm1000")
         if self.image_format not in ("auto", "png", "jpeg"):
