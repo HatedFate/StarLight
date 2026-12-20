@@ -9,7 +9,7 @@ from __future__ import annotations
 import math
 from typing import Protocol
 
-from ..records import Command, Geometry, Observation
+from ..core.records import Command, Geometry, Observation
 
 
 class Desktop(Protocol):
@@ -21,8 +21,10 @@ class Desktop(Protocol):
     def inspect(self) -> Observation:
         """Cheap metadata only (window, modal, geometry, elements). image is None."""
 
-    def send(self, command: Command, os_xy: tuple[int, int]) -> bool:
-        """Inject one input. True means the OS acknowledged it."""
+    def send(self, command: Command, points: tuple[tuple[int, int], ...]) -> bool:
+        """Inject one command. `points` are its targets in OS units: one for a pointer
+        or element command, two for a drag, none for keyboard commands. True means the
+        OS acknowledged every event."""
 
     def release_all(self) -> None:
         """Release every key and button this adapter may be holding."""
@@ -54,3 +56,11 @@ def model_to_os(geometry: Geometry, x: int, y: int) -> tuple[int, int]:
     source_x, source_y = model_to_source(geometry, x, y)
     return (geometry.origin_xy[0] + round_half_up(source_x / geometry.pixels_per_os_unit_xy[0]),
             geometry.origin_xy[1] + round_half_up(source_y / geometry.pixels_per_os_unit_xy[1]))
+
+
+def fit_model_size(source_wh: tuple[int, int], max_edge: int) -> tuple[int, int]:
+    """The model-image size for a display: aspect ratio kept, long edge at most max_edge,
+    never upscaled."""
+    width, height = source_wh
+    scale = min(1.0, max_edge / max(width, height))
+    return max(1, round(width * scale)), max(1, round(height * scale))

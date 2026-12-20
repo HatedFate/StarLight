@@ -3,7 +3,7 @@ import unittest
 
 from starlight.brain.events import (Close, Correction, DeltaEvent, FrameEvent, Instruction,
                                   ReceiptEvent, Resume, Stop, StreamFailed)
-from starlight.records import Delta, Mode, ReceiptStatus
+from starlight.core.records import Delta, Mode, ReceiptStatus
 from starlight.sim import focus_completion_check
 from tests.helpers import Rig
 
@@ -288,7 +288,7 @@ class InterruptionTests(unittest.TestCase):
     def test_orphan_sent_receipt_pauses(self):
         rig = Rig()
         started(rig)
-        from starlight.records import Receipt
+        from starlight.core.records import Receipt
         rig.send(ReceiptEvent(Receipt("nobody", ReceiptStatus.SENT, rig.clock.now())))
         self.assertEqual((rig.ctl.mode, rig.ctl.pause_reason), (Mode.PAUSED, "orphan_receipt"))
 

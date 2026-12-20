@@ -1,18 +1,17 @@
-"""The engine's HTTP server and the agent's HTTP transport, over loopback."""
+"""The scripted model's HTTP server and the agent's HTTP transport, over loopback."""
 import asyncio
 import json
 import unittest
 
-from starlight.clock import FakeClock
-from starlight.config import Config
+from starlight.core.clock import FakeClock
+from starlight.core.config import Config
 from starlight.providers.http import HttpTransport
 from starlight.providers.model import ModelClient, StreamError
-from starlight.records import Request
+from starlight.core.records import Request
 from starlight.brain.context import ContextBuilder, Snapshot
 from starlight.capture.capturer import CaptureWorker
 from starlight.sim import SimulatedDesktop
-from starlight_engine import AsyncLLM, EngineConfig, OpenAIServing
-from starlight_engine.server import HttpServer
+from starlight.sim import HttpServer, ScriptedModel
 
 
 def make_request(cfg, rid="req-1"):
@@ -23,15 +22,15 @@ def make_request(cfg, rid="req-1"):
 
 
 class HttpTests(unittest.IsolatedAsyncioTestCase):
-    async def serve(self, policy, engine_config=None, api_key=None):
-        self.engine = AsyncLLM(engine_config or EngineConfig(), policy)
-        self.server = HttpServer(OpenAIServing(self.engine, "local-sim-vlm"), api_key=api_key)
+    async def serve(self, policy, char_delay_s=0.0, api_key=None):
+        self.model = ScriptedModel(policy, "local-sim-vlm", char_delay_s=char_delay_s)
+        self.server = HttpServer(self.model, api_key=api_key)
         await self.server.start()
         self.url = f"http://127.0.0.1:{self.server.port}"
 
     async def asyncTearDown(self):
         await self.server.stop()
-        await self.engine.shutdown()
+        await self.model.shutdown()
 
     async def test_model_client_streams_over_http(self):
         await self.serve(lambda ctx: "click 320 180\n")
@@ -44,8 +43,8 @@ class HttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(deltas[-1].finish_reason, "stop")
         self.assertEqual({d.request_id for d in deltas}, {"req-1"})
 
-    async def test_disconnect_aborts_the_engine_request(self):
-        await self.serve(lambda ctx: "x" * 90, EngineConfig(step_delay_s=0.01))
+    async def test_disconnect_aborts_the_request(self):
+        await self.serve(lambda ctx: "x" * 90, char_delay_s=0.01)
         cfg = Config()
         client = ModelClient(HttpTransport(self.url), cfg)
         stream = client.stream(make_request(cfg))
@@ -56,10 +55,10 @@ class HttpTests(unittest.IsolatedAsyncioTestCase):
                 break
         await stream.aclose()
         for _ in range(100):
-            if not self.engine.core.has_work():
+            if not self.model.has_work():
                 break
             await asyncio.sleep(0.01)
-        self.assertFalse(self.engine.core.has_work())
+        self.assertFalse(self.model.has_work())
 
     async def test_http_errors_become_stream_errors(self):
         await self.serve(lambda ctx: "ok\n")

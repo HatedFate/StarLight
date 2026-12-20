@@ -8,12 +8,15 @@ from __future__ import annotations
 
 from typing import Callable
 
-from ..clock import Clock
-from ..config import Config
+from ..core.clock import Clock
+from ..core.config import Config
 from ..act.desktop import Desktop, OutOfBounds, model_to_os
 from ..capture.imaging import region_diff
 from ..capture.memory import FrameMemory
-from ..records import Action, Click, Frame, Receipt, ReceiptStatus, RequestKey
+from ..act.verify import center
+from ..core.keys import MODIFIERS, parse_chord
+from ..core.records import (Action, Done, ELEMENT_COMMANDS, Frame, Hold, Open, Press, Receipt,
+                       ReceiptStatus, Release, RequestKey, Type, TypeElement, Wait, points_of)
 
 # Returns "allow", "deny" or "ask". "ask" means the user must approve first.
 Permission = Callable[[Action, Frame], str]
@@ -34,6 +37,13 @@ class Gate:
         self.journal: list[tuple[str, ReceiptStatus, int]] = []
         self._expected: RequestKey | None = None
         self._seen: set[str] = set()
+        self._approved = False
+        self._held: set[str] = set()
+        chords = lambda names: frozenset(                      # noqa: E731
+            "+".join(parse_chord(name) or (name,)) for name in names)
+        self._blocked_chords = chords(config.blocked_chords)
+        self._confirm_chords = chords(config.confirm_keys)
+        self._open_allowlist = frozenset(t.casefold() for t in config.open_allowlist)
 
     # ---- revocation ---------------------------------------------------
     def revoke(self) -> int:
@@ -46,6 +56,8 @@ class Gate:
         """Stop or takeover: refuse all input and let go of held keys and buttons."""
         self.blocked = True
         self._expected = None
+        self._approved = False
+        self._held.clear()
         self.desktop.release_all()
 
     def unblock(self) -> None:
@@ -54,6 +66,10 @@ class Gate:
     def expect(self, key: RequestKey | None) -> None:
         """Name the one request whose proposal may dispatch."""
         self._expected = key
+
+    def approve_next(self) -> None:
+        """The user approved one action that needs confirmation. Used up by the next one."""
+        self._approved = True
 
     # ---- dispatch -----------------------------------------------------
     def dispatch(self, action: Action, pinned: Frame) -> Receipt:
@@ -68,34 +84,65 @@ class Gate:
         if action.request_key != self._expected:
             return self._reject(action, "stale_request")
         command = action.command
-        if not isinstance(command, Click):
+        if isinstance(command, (Wait, Done)):
             return self._reject(action, "not_dispatchable")
         reason = self._check_target(action, pinned)
         if reason:
             return self._reject(action, reason)
         try:
-            os_xy = model_to_os(pinned.geometry, command.x, command.y)
+            if isinstance(command, ELEMENT_COMMANDS):
+                model_points = (center(self.memory.latest.find_like(
+                    action.expected_effect.element)),)
+            else:
+                model_points = points_of(command)
+            points = tuple(model_to_os(pinned.geometry, x, y) for x, y in model_points)
         except OutOfBounds:
             return self._reject(action, "out_of_bounds")
-        verdict = self.permission(action, pinned) if self.permission else "allow"
+        verdict = self._policy(command)
+        if verdict == "allow" and self.permission:
+            verdict = self.permission(action, pinned)
         if verdict == "ask":
-            return self._reject(action, "needs_approval")
-        if verdict != "allow":
-            return self._reject(action, "denied")
+            if not self._approved:
+                return self._reject(action, "needs_approval")
+            self._approved = False
+        elif verdict != "allow":
+            return self._reject(action, verdict if verdict != "deny" else "denied")
         if self.cfg.dry_run:
             return Receipt(action.action_id, ReceiptStatus.DRY_RUN, reason="dry_run")
 
         self._expected = None                       # one action per request
         self.journal.append((action.action_id, ReceiptStatus.DISPATCHING, self.clock.now()))
+        if isinstance(command, Hold):               # recorded first: it may be down even if
+            self._held.add(command.key)             # the send then fails
         try:
-            acknowledged = bool(self.desktop.send(command, os_xy))
+            acknowledged = bool(self.desktop.send(command, points))
             reason = None if acknowledged else "no_ack"
         except Exception:
             acknowledged, reason = False, "send_error"
+        if isinstance(command, Release) and acknowledged:
+            self._held.discard(command.key)
         sent_ns = self.clock.now()
         status = ReceiptStatus.SENT if acknowledged else ReceiptStatus.UNKNOWN
         self.journal.append((action.action_id, status, sent_ns))
         return Receipt(action.action_id, status, sent_ns, None, reason)
+
+    def _policy(self, command) -> str:
+        """Local rules that need no screen: "allow", "ask", or the reason to reject."""
+        if isinstance(command, Press):
+            chord = "+".join(command.keys)
+            if chord in self._blocked_chords:
+                return "chord_blocked"
+            if chord in self._confirm_chords:
+                return "ask"
+        elif isinstance(command, Hold):
+            if command.key not in MODIFIERS:
+                return "hold_not_modifier"
+            if len(self._held | {command.key}) > self.cfg.max_held_keys:
+                return "too_many_held_keys"
+        elif isinstance(command, Open):
+            if command.target.casefold() not in self._open_allowlist:
+                return "open_not_allowed"
+        return "allow"
 
     def _check_target(self, action: Action, pinned: Frame) -> str | None:
         latest = self.memory.latest
@@ -110,14 +157,26 @@ class Gate:
                 return "foreground_changed"
             if seen.modal_id != pinned.modal_id:
                 return "modal_changed"
+        command = action.command
         target = action.expected_effect.element
-        if target is not None:
+        if isinstance(command, Type):
+            # Typing goes wherever the keyboard focus is. With an element list, the focus
+            # must be the same input field the model saw. Without one it cannot be checked.
+            if pinned.ui_map:
+                then, now_el = pinned.focused(), latest.focused()
+                if (then is None or now_el is None or then.role != "input"
+                        or (now_el.role, now_el.label) != (then.role, then.label)):
+                    return "no_focused_field"
+        elif target is not None:
             now_el = latest.find_like(target)
             if now_el is None:
                 return "element_missing"
             if now_el.bbox != target.bbox:
                 return "target_moved"
-        if region_diff(pinned.image, latest.image, action.region) > self.cfg.region_threshold:
+        if isinstance(command, TypeElement) and target is not None and target.role != "input":
+            return "not_a_text_field"
+        if action.region[2] > 0 and region_diff(
+                pinned.image, latest.image, action.region) > self.cfg.region_threshold:
             return "target_changed"
         return None
 

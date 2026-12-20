@@ -10,18 +10,19 @@ import uuid
 from dataclasses import replace
 from typing import Callable
 
-from ..clock import Clock
-from ..commands import CommandParser, ParseError
-from ..config import Config
+from ..core.clock import Clock
+from ..core.commands import CommandParser, ParseError
+from ..core.config import Config
 from .context import ContextBuilder, ContextOverflow, Snapshot
 from .events import (CancelRequest, Close, Correction, DeltaEvent, Dispatch, FrameEvent,
                      Instruction, Notify, ReceiptEvent, RequestRefresh, Resume, SetTimer,
                      StartRequest, Stop, StreamFailed, TimerEvent)
 from ..safety.gate import Gate
 from ..capture.memory import FrameMemory
-from ..records import (Action, Click, Done, Frame, Mode, Receipt, ReceiptStatus, Request, Wait,
+from ..capture.imaging import distinct
+from ..core.records import (Action, Done, Frame, Mode, Receipt, ReceiptStatus, Request, Scroll, Wait,
                       render)
-from ..act.verify import check_effect, expected_effect
+from ..act.verify import UnknownElement, check_effect, expected_effect
 
 # Called for `done` with the latest frame and the current instruction
 # (the latest correction, or the goal): is the task visibly complete?
@@ -64,6 +65,7 @@ class Controller:
         self._wait_token: str | None = None
         self._effect_token: str | None = None
         self._correction_ns: int | None = None
+        self._settle_thumb: bytes | None = None
 
     @property
     def revision(self) -> int:
@@ -119,7 +121,7 @@ class Controller:
             self.mode = Mode.VERIFYING
             return effects + [self._effect_timer(self.clock.now()), RequestRefresh()]
         if receipt is not None:
-            self.timeline.append(("note", f"{render(self.pending_action.command)} -> outcome "
+            self.timeline.append(("note", f"{render(self.pending_action.command, True)} -> outcome "
                                           "unknown; check the screen before repeating it"))
             self.receipts.append(receipt)
         self._clear_pending()
@@ -141,6 +143,8 @@ class Controller:
     def _on_frame(self, ev: FrameEvent) -> list:
         frame = ev.frame
         if self.mode is Mode.READY and frame.capture_start_ns >= self.fresh_after_ns:
+            if self._settling(frame):
+                return []                           # still changing: decide on a later frame
             return self._start_request(frame)
         if self.mode is Mode.VERIFYING:
             return self._try_verify(frame)
@@ -149,7 +153,19 @@ class Controller:
     def _enter_ready(self) -> list:
         self.mode = Mode.READY
         self.fresh_after_ns = self.clock.now()
+        self._settle_thumb = None
         return [RequestRefresh()]
+
+    def _settling(self, frame: Frame) -> bool:
+        """With settle_max_ms set, a decision waits for two consecutive frames that look
+        alike (an animation or page load has finished), up to that long."""
+        limit_ns = int(self.cfg.settle_max_ms * 1e6)
+        if limit_ns <= 0:
+            return False
+        previous, self._settle_thumb = self._settle_thumb, frame.thumbnail
+        if frame.capture_start_ns - self.fresh_after_ns >= limit_ns:
+            return False
+        return previous is None or distinct(previous, frame.thumbnail, self.cfg)
 
     def _start_request(self, frame: Frame) -> list:
         now = self.clock.now()
@@ -167,7 +183,9 @@ class Controller:
                           now + self.cfg.request_deadline_ns)
         self.active, self.active_frame = request, frame
         self.parser = CommandParser(frame.geometry.model_wh, self.cfg.enabled_commands,
-                                    self.cfg.parser_max_bytes)
+                                    self.cfg.parser_max_bytes,
+                                    coordinate_space=self.cfg.coordinate_space,
+                                    lenient=self.cfg.parser_lenient)
         self.mode = Mode.GENERATING
         self.gate.expect(request.key)
         if self.metrics is not None:
@@ -194,8 +212,13 @@ class Controller:
         self.active = self.active_frame = self.parser = None
         self.retries_used = 0
 
-        if isinstance(command, Click):
-            effect, region = expected_effect(command, frame, self.cfg.region_px)
+        if not isinstance(command, (Wait, Done)):
+            try:
+                effect, region = expected_effect(command, frame, self.cfg.region_px)
+            except UnknownElement:
+                self.gate.expect(None)
+                return effects + [Notify("rejected", {"reason": "unknown_element"})] \
+                    + self._proposal_rejected("unknown_element")
             action = Action(request.key, str(uuid.uuid4()), frame.id, command, effect, region)
             self.pending_action, self.pending_frame = action, frame
             self.mode = Mode.CHECKING
@@ -270,7 +293,7 @@ class Controller:
         command = action.command
         self._clear_pending()
         if receipt.status is ReceiptStatus.DRY_RUN:
-            self.timeline.append(("note", f"{render(command)} -> proposed only (dry run)"))
+            self.timeline.append(("note", f"{render(command, True)} -> proposed only (dry run)"))
             return self._pause("dry_run", [Notify("dry_run", ids, render(command))])
         effects = [Notify("rejected", {**ids, "reason": receipt.reason})]
         if self.mode is Mode.PAUSED:
@@ -292,15 +315,18 @@ class Controller:
         receipt, action = self.pending_receipt, self.pending_action
         if receipt is None or frame.capture_start_ns <= receipt.sent_ns:
             return []                               # captured before dispatch: not evidence
-        if not check_effect(action, self.pending_frame, frame, self.cfg.region_threshold):
+        if not check_effect(action, self.pending_frame, frame, self.cfg):
             return []
         self.receipts.append(replace(receipt, status=ReceiptStatus.CONFIRMED,
                                      observed_frame_id=frame.id))
-        self.timeline.append(("action", f"{render(action.command)} -> confirmed"))
+        self.timeline.append(("action", f"{render(action.command, True)} -> confirmed"))
         effects = [Notify("confirmed", {"action_id": action.action_id, "frame_id": frame.id})]
         self._clear_pending()
         self.mode = Mode.READY
         self.fresh_after_ns = receipt.sent_ns
+        if self.cfg.settle_max_ms > 0:
+            self._settle_thumb = frame.thumbnail      # decide once the screen stops changing
+            return effects
         return effects + self._start_request(frame)   # this frame is the next context
 
     # ---- timers -------------------------------------------------------
@@ -315,6 +341,14 @@ class Controller:
                 return self._enter_ready()
         elif ev.name == "effect":
             if self.mode is Mode.VERIFYING and ev.token == self._effect_token:
+                action, receipt = self.pending_action, self.pending_receipt
+                if isinstance(action.command, Scroll):
+                    # A scroll at the end of a page changes nothing and is safe to have sent.
+                    self.receipts.append(replace(receipt, reason="no_visible_change"))
+                    self.timeline.append(
+                        ("note", f"{render(action.command, True)} -> no visible change"))
+                    self._clear_pending()
+                    return self._enter_ready()
                 self.pending_receipt = replace(self.pending_receipt,
                                                status=ReceiptStatus.UNKNOWN,
                                                reason="effect_timeout")

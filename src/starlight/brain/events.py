@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from ..records import Action, Delta, Frame, Receipt, Request, RequestKey
+from ..core.records import Action, Delta, Frame, Receipt, Request, RequestKey
 
 
 # ---- events (inputs to Controller.handle) -----------------------------

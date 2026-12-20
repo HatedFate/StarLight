@@ -96,7 +96,7 @@ class PlanTests(unittest.TestCase):
     def test_commands(self):
         cmd = build_command("vllm", "org/name", port=9000, python="py",
                             extra=["--quantization", "awq"])
-        self.assertEqual(cmd, ["py", "-m", "vllm.entrypoints.openai.api_server", "--model",
+        self.assertEqual(cmd, ["py", "-m", "vllm.entrypoints.cli.main", "serve",
                                "org/name", "--host", "127.0.0.1", "--port", "9000",
                                "--served-model-name", "org/name", "--quantization", "awq"])
         cmd = build_command("sglang", "/m/x", port=9000, python="py", served_name="org/name")

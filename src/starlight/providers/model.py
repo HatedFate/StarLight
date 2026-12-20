@@ -12,15 +12,20 @@ import json
 from contextlib import aclosing
 from typing import AsyncIterator, Callable, Protocol
 
-from ..config import Config
-from ..capture.imaging import encode_png
-from ..records import Delta, Frame, Prompt, Request, RequestKey
+from ..core.config import Config
+from ..capture.imaging import encode_image
+from ..core.records import Delta, Frame, Prompt, Request, RequestKey
 
 CHAT_PATH = "/v1/chat/completions"
 
 
 class StreamError(Exception):
-    pass
+    """str() is a short machine-readable reason (http_401, transport_TimeoutError, ...).
+    `detail` is the server's own message when it sent one; it never contains the API key."""
+
+    def __init__(self, reason: str, detail: str | None = None) -> None:
+        super().__init__(reason)
+        self.detail = detail
 
 
 class Transport(Protocol):
@@ -30,7 +35,7 @@ class Transport(Protocol):
 
 
 class InProcessTransport:
-    """Calls a local engine's serving object directly. No sockets."""
+    """Calls a serving object (the simulator's scripted model) directly. No sockets."""
 
     def __init__(self, serving) -> None:
         self.serving = serving
@@ -60,6 +65,25 @@ class SSEDecoder:
         return events
 
 
+def error_detail(body) -> str | None:
+    """The human-readable message inside an API error body, shortened to one line."""
+    if isinstance(body, (bytes, bytearray)):
+        try:
+            body = json.loads(body.decode("utf-8", "replace"))
+        except ValueError:
+            text = body.decode("utf-8", "replace").strip()
+            return " ".join(text.split())[:300] or None
+    if isinstance(body, list) and body:
+        body = body[0]                               # Gemini wraps its error in a list
+    if not isinstance(body, dict):
+        return None
+    error = body.get("error", body)
+    message = error.get("message") if isinstance(error, dict) else error
+    if message is None:
+        message = body.get("detail") or body.get("message")
+    return " ".join(str(message).split())[:300] if message else None
+
+
 def to_messages(prompt: Prompt, image_url: Callable[[Frame], str]) -> list[dict]:
     content: list[dict] = [{"type": "text", "text": prompt.task_text}]
     for label, frame in prompt.history:
@@ -77,20 +101,25 @@ class ModelClient:
         self.cfg = config
         self._tasks: dict[str, asyncio.Task] = {}
         self._uris: dict[int, str] = {}
+        self.last_error_detail: str | None = None
 
     def _image_url(self, frame: Frame) -> str:
         uri = self._uris.get(frame.id)
         if uri is None:
-            uri = "data:image/png;base64," + base64.b64encode(encode_png(frame.image)).decode()
+            data, mime = encode_image(frame.image, self.cfg.image_format, self.cfg.jpeg_quality)
+            uri = f"data:{mime};base64," + base64.b64encode(data).decode()
             self._uris[frame.id] = uri
             while len(self._uris) > 8:
                 del self._uris[next(iter(self._uris))]
         return uri
 
     def build_payload(self, req: Request) -> dict:
-        return {"model": self.cfg.model, "stream": True, "temperature": 0,
-                "max_tokens": req.prompt.max_tokens,
-                "messages": to_messages(req.prompt, self._image_url)}
+        payload = {"model": self.cfg.model, "stream": True, "temperature": 0,
+                   "max_tokens": req.prompt.max_tokens,
+                   "messages": to_messages(req.prompt, self._image_url)}
+        if self.cfg.reasoning_effort:
+            payload["reasoning_effort"] = self.cfg.reasoning_effort
+        return payload
 
     async def stream(self, req: Request) -> AsyncIterator[Delta]:
         """Yields text deltas, then exactly one final delta. Raises StreamError otherwise."""
@@ -107,7 +136,7 @@ class ModelClient:
                             continue
                         event = json.loads(data)
                         if "error" in event:
-                            raise StreamError("server_error")
+                            raise StreamError("server_error", error_detail(event))
                         choices = event.get("choices") or []
                         if not choices:
                             continue                      # usage-only chunk
@@ -136,6 +165,7 @@ class ModelClient:
             except asyncio.CancelledError:
                 raise
             except Exception as error:
+                self.last_error_detail = getattr(error, "detail", None)
                 on_error(req.key, str(error) or type(error).__name__)
             finally:
                 self._tasks.pop(req.request_id, None)
@@ -155,3 +185,6 @@ class ModelClient:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         self._uris.clear()
+        close = getattr(self.transport, "close", None)
+        if close is not None:
+            await close()

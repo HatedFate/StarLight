@@ -4,7 +4,7 @@ from __future__ import annotations
 import struct
 import zlib
 
-from ..records import BBox, Image
+from ..core.records import BBox, Image
 
 
 def encode_png(image: Image) -> bytes:
@@ -23,7 +23,8 @@ def encode_png(image: Image) -> bytes:
 
 
 def thumbnail(image: Image, wh: tuple[int, int]) -> bytes:
-    """Small grayscale summary. Each cell averages a sparse sample of its pixels."""
+    """Small grayscale summary. Each cell averages a grid sample of its pixels (up to
+    4 rows by 8 columns), dense enough that a checkbox-sized change moves a cell."""
     width, height = image.wh
     tw, th = wh
     ch = image.channels
@@ -33,11 +34,11 @@ def thumbnail(image: Image, wh: tuple[int, int]) -> bytes:
     for ty in range(th):
         y0 = ty * height // th
         y1 = max(y0 + 1, (ty + 1) * height // th)
-        rows = (y0, (y0 + y1) // 2)
+        rows = range(y0, y1, max(1, (y1 - y0) // 4))
         for tx in range(tw):
             x0 = tx * width // tw
             x1 = max(x0 + 1, (tx + 1) * width // tw)
-            step = max(1, (x1 - x0) // 4) * ch
+            step = max(1, (x1 - x0) // 8) * ch
             total = count = 0
             for y in rows:
                 seg = pixels[(y * width + x0) * ch + offset:(y * width + x1) * ch:step]
@@ -52,6 +53,63 @@ def diff(a: bytes, b: bytes) -> float:
     if len(a) != len(b) or not a:
         return 1.0
     return sum(abs(x - y) for x, y in zip(a, b)) / (255 * len(a))
+
+
+def diff_max(a: bytes, b: bytes) -> float:
+    """Largest single-byte difference of two equal-length byte strings, in [0, 1]."""
+    if len(a) != len(b) or not a:
+        return 1.0
+    return max(abs(x - y) for x, y in zip(a, b)) / 255
+
+
+def distinct(a: bytes, b: bytes, cfg) -> bool:
+    """Do two thumbnails show different screens? Either the whole picture moved a little
+    or one cell moved a lot (a small control changed)."""
+    if a == b:
+        return False
+    return diff(a, b) >= cfg.distinct_threshold or diff_max(a, b) >= cfg.distinct_cell_threshold
+
+
+def resize_nearest(pixels: bytes, src_wh: tuple[int, int], stride: int, bpp: int,
+                   order: tuple[int, int, int], dst_wh: tuple[int, int]) -> bytes:
+    """Nearest-neighbour resize of a packed buffer to RGB. `stride` is bytes per source row,
+    `bpp` bytes per pixel and `order` the byte offsets of R, G, B inside a pixel."""
+    from operator import itemgetter
+    (sw, sh), (dw, dh) = src_wh, dst_wh
+    columns = [min(sw - 1, (x * sw + sw // 2) // dw) * bpp for x in range(dw)]
+    picks = [c + o for c in columns for o in order]
+    get = itemgetter(*picks) if len(picks) > 1 else (lambda row: (row[picks[0]],))
+    out = bytearray(dw * dh * 3)
+    last_y, last_row = -1, b""
+    for y in range(dh):
+        sy = min(sh - 1, (y * sh + sh // 2) // dh)
+        if sy != last_y:
+            last_row = bytes(get(pixels[sy * stride:sy * stride + sw * bpp]))
+            last_y = sy
+        out[y * dw * 3:(y + 1) * dw * 3] = last_row
+    return bytes(out)
+
+
+def jpeg_available() -> bool:
+    try:
+        import PIL.Image  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+def encode_image(image: Image, fmt: str = "auto", quality: int = 70) -> tuple[bytes, str]:
+    """Encode for upload. Returns (bytes, mime type). JPEG is several times smaller than PNG
+    for real screenshots but needs Pillow; without it this falls back to PNG."""
+    if fmt in ("auto", "jpeg") and jpeg_available():
+        import io
+        import PIL.Image
+        picture = PIL.Image.frombytes("L" if image.channels == 1 else "RGB", image.wh,
+                                      image.pixels)
+        buffer = io.BytesIO()
+        picture.save(buffer, "JPEG", quality=quality)
+        return buffer.getvalue(), "image/jpeg"
+    return encode_png(image), "image/png"
 
 
 def region_diff(a: Image, b: Image, bbox: BBox) -> float:

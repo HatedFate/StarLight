@@ -1,6 +1,8 @@
 """Desktop agent: one desktop session driven by many short model requests."""
-from .config import Config
-from .records import Mode, ReceiptStatus
+from .core.config import Config
+from .core.records import Mode, ReceiptStatus
 from .runtime import Runtime
 
 __all__ = ["Config", "Mode", "ReceiptStatus", "Runtime"]
+
+__version__ = "0.1.0"

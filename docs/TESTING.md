@@ -14,25 +14,25 @@ python -m unittest discover -s tests -t .
 
 | File | What it covers |
 |---|---|
-| `tests/test_engine.py` | Token budget, chunked prefill, prefix reuse, preemption, abort, admission limits, the OpenAI stream |
-| `tests/test_engine_features.py` | Sampler, priority policy, watermark, cache salt, sliding-window and recurrent-state cache groups, encoder budget and cache, speculative decoding, stop tokens, logprobs |
-| `tests/test_http.py` | Engine HTTP server and agent HTTP transport over loopback: streaming, abort on disconnect, error statuses, API key |
+| `tests/test_http.py` | The scripted model's HTTP server and the agent's HTTP transport over loopback: streaming, abort on disconnect, error statuses, API key |
 | `tests/test_units.py` | Command parser, coordinate transform, frame memory, prompt builder, SSE decoding |
 | `tests/test_controller.py` | The page 1 trace and every interruption and failure rule |
-| `tests/test_e2e.py` | Runtime, simulated desktop and engine together |
+| `tests/test_e2e.py` | Runtime, simulated desktop and scripted model together |
+| `tests/test_controls.py` | Every command: grammar, the shared adapter logic (click, drag, chords, held keys), the gate's rules and the verifier on the simulator; the macOS adapter's permission-free parts |
+| `tests/test_efficiency.py` | Frame dedup, retrieval without embeddings, cache-stable history labels, settle, idle capture rate, takeover, pre-opened connections, error messages, a silent server, readiness fallback |
+| `tests/test_app.py` | Voice routes (command transcripts, failures, per-OS choice), the mic button, app settings (no key on disk, never starts armed), the session thread, and a whole session driven through the window (skipped where there is no Tk or display) |
+| `tests/test_layout.py` | The layer order: no module imports a higher layer, `core` stands alone, only adapters and the app touch OS or GUI libraries |
 | `tests/test_serve.py` | Model-installed check, engine choice, vLLM/SGLang/ssh command lines, start/wait/stop against a stand-in health server, provider keys and payloads, Claude translation against a fake SDK client |
 
-The scripted backend checks the simulated KV contents before every sample. A
-scheduler or cache bug therefore raises `KVCorruption` in any of these tests.
 
 ## Modules that have never been executed
 
 | Module | Why it could not be run | Needs |
 |---|---|---|
-| `src/starlight_engine/backends/torch_backend.py` | No PyTorch, GPU or model on the authoring machine | PyTorch, a model that implements `PagedModel`, its kernels |
-| `src/starlight/act/adapters/windows.py` | Driving a real desktop was out of scope | Windows 10 or 11 |
-| `python -m starlight --desktop windows ...` | Depends on the two rows above and a real endpoint | A running endpoint |
-| TLS path of `src/starlight/providers/http.py` | Loopback tests use plain HTTP only | An HTTPS endpoint |
+| `src/starlight/act/adapters/windows.py` | Written on macOS | Windows 10 or 11 |
+| `src/starlight/act/adapters/linux.py` | Written on macOS | Linux with an X11 session, libX11 and libXtst |
+| Capture and input in `src/starlight/act/adapters/macos.py` | The authoring process had neither Screen Recording nor input permission | Both permissions for the app that runs Python |
+| A completed reply over TLS | The real OpenAI and Gemini endpoints were reached only up to their key check (401, 400) | An API key |
 | Real launch in `src/starlight/serve/launcher.py` | vLLM and SGLang are not installed and do not run on native Windows | Linux with a GPU and one engine |
 | Remote launch (`--host`) | No ssh server was contacted | A Linux server reachable by ssh key |
 | `--provider gpt` / `gemini` | No provider was contacted | An API key |
@@ -40,46 +40,7 @@ scheduler or cache bug therefore raises `KVCorruption` in any of these tests.
 
 Treat each of these as unverified until the steps below pass.
 
-## 1. PyTorch backend
-
-**Goal:** show that `TorchBackend` produces the same tokens as the scripted
-backend's reference sampler, and that the supplied model honours the block
-tables.
-
-1. Write a tiny `PagedModel` for the test. A two-layer model with a vocabulary
-   of 258 (to match `ByteTokenizer`) is enough. Its `forward` must read and
-   write KV only through `batch.block_tables`.
-2. **Shape check.** Run one request and assert the logits returned by
-   `forward` have shape `[len(batch.sample_index), vocab]`.
-3. **Sampler parity.** For a few hundred random logit rows, compare
-   `TorchBackend._sample` with `starlight_engine.sampler.sample` for every
-   combination of temperature 0 and 0.8, `top_k`, `top_p`, `min_p`, each
-   penalty, and a fixed seed. Greedy results must be identical. Random results
-   must be identical when the two distributions agree to float precision,
-   because both draw from `position_rng`.
-4. **Prefix reuse.** Send the same long prompt twice. The second request must
-   report cached tokens, and its output must equal the first run's output with
-   `enable_prefix_caching=False`.
-5. **Preemption.** Use a small `num_blocks` so two requests cannot both fit.
-   Outputs must equal the outputs from a large pool.
-6. **Speculative decoding.** With `num_speculative_tokens=4`, outputs must be
-   identical to `num_speculative_tokens=0` for a fixed seed, in fewer steps.
-7. **Cache groups.** Repeat steps 4 to 6 for each layout the model supports:
-   sliding window, and full attention plus recurrent state.
-8. **Model options.** Enable the model's own CUDA graph capture and
-   quantization through `TorchBackend.load(..., **model_options)` and repeat
-   steps 4 to 6. Quantized outputs may differ from full precision; compare
-   them only with themselves across cache on and off.
-
-Known gaps to look for:
-
-- The backend builds block tables on the Python side each step. Measure this
-  before optimizing anything else.
-- A draft token that reaches into a new block relies on the scheduler's
-  lookahead allocation. Check `num_speculative_tokens` larger than
-  `block_size`.
-
-## 2. Windows desktop adapter
+## 1. Windows desktop adapter
 
 Start with nothing important on screen. Do every step in dry run first.
 
@@ -102,8 +63,8 @@ Start with nothing important on screen. Do every step in dry run first.
 2. **Leak check.** Call `d.capture()` 2,000 times and watch the process's GDI
    object count in Task Manager. It must stay flat.
 3. **Coordinate mapping.** Open Paint maximized, pick a small brush, and call
-   `d.send(Click(320, 180), (W // 2, H // 2))` with the display's width and
-   height. Pass: one dot at the exact screen centre. Repeat for the four
+   `d.send(Click(0, 0), ((W // 2, H // 2),))` with the display's width and
+   height (the second argument is a tuple of OS points). Pass: one dot at the exact screen centre. Repeat for the four
    corners, at 100% and 150% display scaling.
 4. **Foreground change.** Call `d.inspect()` before and after switching
    windows. `window_id` must differ.
@@ -111,7 +72,8 @@ Start with nothing important on screen. Do every step in dry run first.
 
    ```
    $env:PYTHONPATH='src'
-   python -m starlight --desktop windows --endpoint http://127.0.0.1:8000
+   python -m starlight --check --endpoint http://127.0.0.1:8000 --model NAME
+   python -m starlight --desktop windows --endpoint http://127.0.0.1:8000 --model NAME
    ```
 
    Type a task. Pass: a `dry_run` line shows the proposed command, the session
@@ -119,6 +81,17 @@ Start with nothing important on screen. Do every step in dry run first.
 6. **Live session.** Add `--execute` only in an isolated test window. Check
    that typing `stop` during generation prevents any click, and that a window
    switched in front of the target makes the gate reject the click.
+
+7. **Keyboard and wheel.** In Notepad, with `--execute --commands all`: ask it
+   to type a sentence with an accented letter and an emoji, press `ctrl+a`,
+   and scroll a long page down and up. Check `ctypes.sizeof(_INPUT)` is 40 on
+   64-bit Python (the unit test does this on Windows).
+8. **Held keys.** Give a task that uses `hold shift`, then type `stop`. Shift
+   must be up afterwards (type a lowercase letter to check).
+9. **Takeover.** Move the mouse during a task. The session must pause with
+   `takeover` within about a tenth of a second.
+10. **Elevated window.** With an administrator window in front, a click must
+    end as an unknown outcome, not as confirmed.
 
 Known limits of this adapter:
 
@@ -128,16 +101,81 @@ Known limits of this adapter:
 - A modal dialog is detected only if it becomes the foreground window.
 - No macOS or Linux adapter exists yet.
 
-## 3. A real inference server
+## 1b. macOS desktop adapter
+
+Grant the app that runs Python (Terminal, VS Code, ...) **Screen & System
+Audio Recording** and **Accessibility** under System Settings > Privacy &
+Security, then restart that app. On macOS 27.3 or later input control may be
+listed under "System & App Protection Override" instead; the adapter checks
+`CGPreflightPostEventAccess`, which is the call that reflects it.
+
+1. **Capture.** `MacDesktop().capture()`, save with `encode_png`. Pass: the
+   whole main display with other apps' windows visible (wallpaper only means
+   the permission is missing), `source_wh` in physical pixels (twice the point
+   size on a Retina display). If the direct call returns nothing the adapter
+   falls back to the `screencapture` tool; force that path with
+   `STARLIGHT_MAC_CAPTURE=cli` and check it gives the same picture.
+2. **Rate.** Time 50 captures. Direct capture should take a few milliseconds
+   each; the tool path about a fifth of a second, which lowers the real
+   capture rate.
+3. **Coordinates.** In a drawing app, click the four corners and the centre
+   with `d.send(Click(0, 0), ((x, y),))` in points. On a second display the
+   adapter does nothing useful: main display only.
+4. **Input.** Steps 7 to 9 of the Windows list, with `cmd+a` for select all.
+   Also check `double` selects a word and `click X Y x3` a line in a text
+   editor, and that `scroll ... 0 240` moves the page down.
+5. **Secure fields.** Typing into a password field should work; if a secure
+   input field has taken over the keyboard, takeover detection may not see
+   real key presses.
+
+Known limits: main display only, no accessibility tree, a sheet attached to a
+window does not change the foreground window id.
+
+## 1c. Linux desktop adapter (X11)
+
+1. In an Xorg session, repeat capture, coordinate, input and takeover steps.
+   Takeover needs libXss; without it `user_idle_s()` returns None and the
+   session never pauses on its own.
+2. Check colours on a 24-bit and a 30-bit display; only 3 and 4 bytes per
+   pixel are handled.
+3. Type text with characters that are not on the keyboard layout (for example
+   `é` on a US layout). The adapter remaps a spare keycode for these and must
+   restore it afterwards (`xmodmap -pke | tail -1` before and after).
+4. In a Wayland session the adapter must refuse to start.
+
+## 1d. Voice input in the app
+
+1. **macOS.** Switch Dictation on (System Settings > Keyboard). Start a
+   simulator session, press **Mic** and say "focus search". Pass: the Dictation
+   indicator appears and the words land in the task box at the caret. Tk
+   reports an empty selection to the system, so check that dictating into a box
+   that already has text appends rather than overwrites. Press **Stop mic**:
+   Dictation must end. With Dictation switched off, macOS should offer to
+   enable it.
+2. **Windows.** Press **Mic**. Pass: the voice typing bar opens and words land
+   in the task box. If nothing opens, the injected Windows+H was ignored: note
+   the Windows build.
+3. **Any OS, command route.** Put `"voice_command": "<program>"` in the
+   settings file (its path is `settings_path()` in `src/starlight/app/session.py`), restart,
+   press **Mic**, speak, press **Stop mic**. Pass: the program's output is in
+   the box; a program that prints nothing gives "nothing was heard".
+4. Pressing Mic during a live `--execute` task pauses it (a click is a
+   takeover), like typing a correction does.
+
+## 2. A real inference server
 
 The agent speaks the OpenAI chat-completions format, so it can use vLLM,
 SGLang or a hosted API that offers that format.
 
 1. Start the server with a vision model. Check it:
-   `GET <base>/v1/models` must list the model name you put in the config.
+   `python -m starlight --check --endpoint <base> --model NAME` must report
+   reached, authorized and a completed stream. A reply that is not a valid
+   command is fine at this step.
+   Set `--coordinates` to match the model (see the README) before any
+   `--execute` run.
 2. Set `model` and `context_window` in a config file to match the server.
 3. **Token estimate.** `image_patch_px` and the byte-per-token text estimate
-   match the local engine, not a real model. Send one request and compare the
+   are rough estimates, not a real model's counts. Send one request and compare the
    server's `usage.prompt_tokens` with the prompt's `est_tokens`. Adjust
    `image_patch_px` and `message_overhead_tokens`, or supply a `TokenCounter`
    built on the model's processor.
@@ -148,9 +186,9 @@ SGLang or a hosted API that offers that format.
 6. **TLS.** Point `--endpoint` at an HTTPS URL and confirm a stream completes.
 7. **Hosted APIs.** Pass the key by environment variable with
    `--key-env NAME`. Use `--chat-path` if the provider's path differs from
-   `/v1/chat/completions`. Named providers are covered in section 5.
+   `/v1/chat/completions`. Named providers are covered in section 4.
 
-## 4. Serving with vLLM or SGLang
+## 3. Serving with vLLM or SGLang
 
 On a Linux machine with a GPU and at least one engine installed:
 
@@ -174,7 +212,7 @@ On a Linux machine with a GPU and at least one engine installed:
    remote engine. If the remote process survives, report it: hang-up through
    `ssh -tt` is the part most likely to differ between systems.
 
-## 5. Hosted providers
+## 4. Hosted providers
 
 Each call costs money and sends screenshots of the desktop to the provider.
 Keep `--execute` off.
@@ -194,20 +232,3 @@ Keep `--execute` off.
    raised to 2048 tokens (4096 for Claude). Measure time to first proposal
    against the 10 second request deadline and raise `request_deadline_s` in the
    config if needed.
-
-## 6. What the engine does not claim
-
-The engine's scheduling and cache decisions were written to follow vLLM's
-documented behaviour (version 0.35.0) and one SGLang policy. They were not
-compared against either project by running them side by side. To do that, feed
-the same request trace to both and compare per step: which requests ran, how
-many tokens each got, cached-token counts and preemptions.
-
-Differences that are known and deliberate:
-
-- A recurrent-state group has no prefix reuse at all. vLLM can checkpoint
-  state at block boundaries.
-- Speculative decoding offers prompt lookup only, verified by sample-and-compare.
-- There are no LoRA limits, structured output, streaming input sessions or
-  multi-process execution.
-- SGLang's radix tree is not implemented; `lpm` only reorders the waiting queue.

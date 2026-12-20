@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import AsyncIterator
 
-from ..clock import Clock
-from ..config import Config
+from ..core.clock import Clock
+from ..core.config import Config
 from ..act.desktop import Desktop
 from .imaging import thumbnail
-from ..records import Frame
+from ..core.records import Frame
 
 
 class CaptureWorker:
@@ -19,6 +20,7 @@ class CaptureWorker:
         self._next_id = 1
         self._refresh = asyncio.Event()
         self._stopped = False
+        self.active = True          # False while no task runs: capture at capture_idle_hz
 
     def request_refresh(self) -> None:
         """Ask for a capture now instead of at the next tick."""
@@ -38,15 +40,20 @@ class CaptureWorker:
                      obs.focus_id, obs.modal_id, thumb, len(obs.image.pixels) + len(thumb))
 
     async def frames(self) -> AsyncIterator[Frame]:
-        period = 1.0 / self.cfg.capture_hz
         while not self._stopped:
             self._refresh.clear()
+            began = time.monotonic()
             if getattr(self.desktop, "blocking", False):
                 frame = await asyncio.to_thread(self.capture_once)
             else:
                 frame = self.capture_once()
             yield frame
+            hz = self.cfg.capture_hz if self.active else min(self.cfg.capture_hz,
+                                                               self.cfg.capture_idle_hz)
             try:
-                await asyncio.wait_for(self._refresh.wait(), period)
+                # The period runs from the start of a capture, so a slow capture (tens of
+                # milliseconds on a real display) does not lower the rate.
+                await asyncio.wait_for(self._refresh.wait(),
+                                       max(0.001, 1.0 / hz - (time.monotonic() - began)))
             except asyncio.TimeoutError:
                 pass

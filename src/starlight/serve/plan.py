@@ -14,6 +14,9 @@ class ServeError(Exception):
     """The model cannot be served as asked. The message says what to do about it."""
 
 
+# Readiness endpoints, best first. A 404 means this version lacks it: try the next.
+READY_PATHS = {"vllm": ("/health_generate", "/health"), "sglang": ("/ready", "/health")}
+
 INSTALL_HINT = {"vllm": "pip install vllm", "sglang": 'pip install "sglang[all]"'}
 
 
@@ -60,7 +63,9 @@ def build_command(engine: str, model: str, *, port: int, host: str = "127.0.0.1"
     python = python or sys.executable
     name = served_name or model
     if engine == "vllm":
-        head = [python, "-m", "vllm.entrypoints.openai.api_server", "--model", model]
+        # `vllm serve MODEL`, run through the chosen interpreter. The older
+        # `-m vllm.entrypoints.openai.api_server` form is deprecated (removed in v0.37).
+        head = [python, "-m", "vllm.entrypoints.cli.main", "serve", model]
     elif engine == "sglang":
         head = [python, "-m", "sglang.launch_server", "--model-path", model]
     else:

@@ -1,13 +1,13 @@
 """Parser, coordinate transform, frame memory, prompt builder and SSE decoding."""
 import unittest
 
-from starlight.commands import CommandParser, ParseError
-from starlight.config import Config
+from starlight.core.commands import CommandParser, ParseError
+from starlight.core.config import Config
 from starlight.brain.context import ContextBuilder, ContextOverflow, Snapshot
 from starlight.act.desktop import OutOfBounds, model_to_os, model_to_source
 from starlight.brain.events import Instruction
 from starlight.providers.model import SSEDecoder, to_messages
-from starlight.records import Click, Delta, Done, Geometry, Mode, Wait
+from starlight.core.records import Click, Delta, Done, Geometry, Mode, Wait
 from starlight.sim import SimElement
 from tests.helpers import Rig
 
