@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>StarLight overview</title>
+<meta name="claude:search" content="A two-tab reference for the StarLight desktop agent. The first tab lists its most important source files and classes with one line on what each does. The second tab shows the high-level design as a step flow and a side-by-side comparison with the Freefall agent. Plain technical overview with tables.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@600&display=swap">
+<style>
+/* layout: one reading column, two tabs, dense tables; file paths in mono are the visual anchor */
+:root {
+  --paper: #f4f5f8;
+  --surface: #ffffff;
+  --ink: #161b26;
+  --muted: #5b6475;
+  --line: #d9dde6;
+  --accent: #2c49c9;
+  --star: #a8690a;
+  --display: "IBM Plex Sans Condensed", "Arial Narrow", sans-serif;
+  --body: "IBM Plex Sans", system-ui, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --paper: #10141c; --surface: #181d28; --ink: #e6e9f0; --muted: #9aa3b5;
+    --line: #2b3242; --accent: #8fa4ff; --star: #e0a94a; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --paper: #10141c; --surface: #181d28; --ink: #e6e9f0; --muted: #9aa3b5;
+  --line: #2b3242; --accent: #8fa4ff; --star: #e0a94a; color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--paper); color: var(--ink); font: 15px/1.55 var(--body); }
+main { max-width: 920px; margin: 0 auto; padding: 28px 20px 56px; display: flex; flex-direction: column; gap: 22px; }
+h1 { font: 600 30px/1.1 var(--display); margin: 0; letter-spacing: .01em; }
+h2 { font: 600 19px/1.2 var(--display); margin: 0; text-wrap: balance; }
+p { margin: 0; max-width: 66ch; }
+.lede { color: var(--muted); }
+header { display: flex; flex-direction: column; gap: 8px; }
+[role="tablist"] { display: flex; gap: 4px; border-bottom: 1px solid var(--line); }
+[role="tab"] { font: 500 15px var(--body); color: var(--muted); background: none; border: 0;
+  border-bottom: 2px solid transparent; padding: 9px 14px; margin-bottom: -1px; cursor: pointer; }
+[role="tab"][aria-selected="true"] { color: var(--accent); border-bottom-color: var(--accent); }
+[role="tab"]:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+section { display: flex; flex-direction: column; gap: 22px; }
+section[hidden] { display: none; }
+.block { display: flex; flex-direction: column; gap: 10px; }
+.scroll { overflow-x: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; }
+table { border-collapse: collapse; width: 100%; min-width: 520px; }
+th, td { text-align: left; vertical-align: top; padding: 9px 14px; border-bottom: 1px solid var(--line); }
+tr:last-child td { border-bottom: 0; }
+th { font: 500 12px var(--body); color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+code { font: 13px var(--mono); }
+td:first-child code { color: var(--accent); white-space: nowrap; }
+.cmp td:first-child { color: var(--muted); width: 22%; }
+.cmp td { width: 39%; }
+.tag { font: 500 11px var(--body); color: var(--star); border: 1px solid currentColor; border-radius: 3px;
+  padding: 0 5px; margin-left: 6px; white-space: nowrap; }
+.flow { display: flex; flex-wrap: wrap; gap: 6px; align-items: stretch; list-style: none; margin: 0; padding: 0; }
+.flow li { flex: 1 1 130px; background: var(--surface); border: 1px solid var(--line); border-top: 3px solid var(--accent);
+  border-radius: 4px; padding: 10px 12px; display: flex; flex-direction: column; gap: 3px; }
+.flow b { font: 600 14px var(--body); }
+.flow span { color: var(--muted); font-size: 13px; line-height: 1.4; }
+.flow small { font: 12px var(--mono); color: var(--star); }
+ul.rules { margin: 0; padding-left: 20px; max-width: 70ch; display: flex; flex-direction: column; gap: 5px; }
+.note { color: var(--muted); font-size: 13px; }
+a { color: var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>StarLight overview</h1>
+    <p class="lede">A desktop agent harness: it watches one screen, takes typed instructions and executes one validated command per model request. The model is served by vLLM or SGLang, or by a hosted API.</p>
+  </header>
+
+  <div role="tablist" aria-label="Sections">
+    <button role="tab" id="tab-files" aria-controls="files" aria-selected="true">Files and classes</button>
+    <button role="tab" id="tab-design" aria-controls="design" aria-selected="false">Design and Freefall</button>
+  </div>
+
+  <section id="files" role="tabpanel" aria-labelledby="tab-files">
+    <div class="block">
+      <h2>Most important files</h2>
+      <div class="scroll"><table>
+        <tr><th>File</th><th>What it does</th></tr>
+        <tr><td><code>starlight/brain/controller.py</code></td><td>The state machine. Takes one event (instruction, frame, model output, receipt, timer) and returns the effects to perform. No I/O of its own.</td></tr>
+        <tr><td><code>starlight/safety/gate.py</code></td><td>The last check before any input reaches the OS. Rechecks the target against the newest frame and rejects anything stale.</td></tr>
+        <tr><td><code>starlight/runtime.py</code></td><td>The event loop. Wires capture, model stream, timers and the desktop to the controller.</td></tr>
+        <tr><td><code>starlight/providers/model.py</code></td><td>Turns a request into a streaming chat call and tags every piece of output with the request it belongs to.</td></tr>
+        <tr><td><code>starlight/serve/launcher.py</code></td><td>Starts vLLM or SGLang on this machine or over ssh, waits until it answers, stops it again.</td></tr>
+        <tr><td><code>starlight/serve/probe.py</code></td><td>The preprocess check: which engines, model and GPUs are installed. Also runs on a remote machine.</td></tr>
+        <tr><td><code>starlight/providers/hosted.py</code></td><td>GPT, Gemini and Claude by name with the user's own API key. Claude goes through <code>claude.py</code>.</td></tr>
+        <tr><td><code>starlight/capture/memory.py</code></td><td>Keeps the recent frames and finds the ones most relevant to the current instruction.</td></tr>
+        <tr><td><code>starlight/act/adapters/windows.py</code></td><td>Screen capture and mouse input on Windows.<span class="tag">never run</span></td></tr>
+        <tr><td><code>starlight_engine/scheduler.py</code></td><td>Offline simulator engine, written in the style of vLLM's scheduler. Used only by the tests and <code>--simulate</code>.</td></tr>
+      </table></div>
+    </div>
+
+    <div class="block">
+      <h2>Most important classes</h2>
+      <div class="scroll"><table>
+        <tr><th>Class</th><th>What it does</th></tr>
+        <tr><td><code>Controller</code></td><td>Holds the session mode (idle, ready, generating, checking, verifying, waiting, paused, closed) and decides the next step.</td></tr>
+        <tr><td><code>Gate</code></td><td>Owns the revision number. A stop or correction revokes it, which blocks every action from older requests.</td></tr>
+        <tr><td><code>Runtime</code></td><td>Runs the controller: urgent events first, one pending frame at a time, input sent inline.</td></tr>
+        <tr><td><code>ModelClient</code></td><td>Streams one request and can cancel it by closing the stream.</td></tr>
+        <tr><td><code>CommandParser</code></td><td>Accepts exactly one complete command line (<code>click</code>, <code>wait</code>, <code>done</code>). Anything else fails the request.</td></tr>
+        <tr><td><code>ContextBuilder</code></td><td>Builds the prompt: rules, task and corrections, a few history frames, then the frozen current frame.</td></tr>
+        <tr><td><code>FrameMemory</code></td><td>Ring of 32 frames, scored by similarity, recency and change.</td></tr>
+        <tr><td><code>Desktop</code></td><td>The interface every OS adapter implements: capture, click, release.</td></tr>
+        <tr><td><code>Server</code></td><td>A vLLM or SGLang process that StarLight started, with health wait, log and stop.</td></tr>
+        <tr><td><code>HttpTransport</code> / <code>AnthropicTransport</code></td><td>How requests reach the model: any OpenAI-format server, or Claude through its SDK.</td></tr>
+      </table></div>
+    </div>
+  </section>
+
+  <section id="design" role="tabpanel" aria-labelledby="tab-design" hidden>
+    <div class="block">
+      <h2>How one step flows</h2>
+      <ol class="flow">
+        <li><b>Capture</b><span>10 frames a second into a ring of 32</span><small>capture/</small></li>
+        <li><b>Decide</b><span>Freeze one frame, build the prompt</span><small>brain/</small></li>
+        <li><b>Generate</b><span>One streamed request to vLLM, SGLang or a hosted API</span><small>providers/ serve/</small></li>
+        <li><b>Parse</b><span>Exactly one command line</span><small>commands.py</small></li>
+        <li><b>Gate</b><span>Recheck against the newest frame, send once</span><small>safety/</small></li>
+        <li><b>Verify</b><span>A later frame must show the effect</span><small>act/verify.py</small></li>
+      </ol>
+    </div>
+
+    <div class="block">
+      <h2>Design rules</h2>
+      <ul class="rules">
+        <li>One command per model request. New frames never restart a generation.</li>
+        <li>A stop or correction revokes the revision locally first, then cancels the server request.</li>
+        <li>Input that was sent is never replayed. An unconfirmed effect pauses the session.</li>
+        <li>The controller is pure and synchronous, so every rule is tested without a desktop or a model.</li>
+        <li>Inference is not ours: StarLight launches vLLM or SGLang (local by default, or on a server over ssh) and talks to it over HTTP.</li>
+      </ul>
+    </div>
+
+    <div class="block">
+      <h2>StarLight and Freefall</h2>
+      <div class="scroll"><table class="cmp">
+        <tr><th></th><th>StarLight</th><th>Freefall</th></tr>
+        <tr><td>Goal</td><td>A strict harness: each action is checked before and after</td><td>A voice and screen agent that starts acting while you are still talking</td></tr>
+        <tr><td>Input</td><td>Typed instructions</td><td>Voice and a live screen stream</td></tr>
+        <tr><td>Model output</td><td>One command per request</td><td>A planner writes one command per line, several per turn</td></tr>
+        <tr><td>Commands</td><td><code>click</code>, <code>wait</code>, <code>done</code></td><td>About twenty: move, click, drag, scroll, type, press, hold, inspect, say, task, open and more</td></tr>
+        <tr><td>Before acting</td><td>Gate compares window, dialog, geometry and target area with the newest frame</td><td>Safety gate with rules, risk and confirmation for sending, deleting, paying and credentials</td></tr>
+        <tr><td>After acting</td><td>Waits for a frame that shows the expected effect, else pauses</td><td>No general check is described</td></tr>
+        <tr><td>Serving</td><td>Launches vLLM or SGLang itself, checks the model is installed, local or remote</td><td>Connects to a provider you name: OpenAI, Anthropic, Gemini, realtime, or a local server</td></tr>
+        <tr><td>Dependencies</td><td>Standard library, vLLM on Linux, the Anthropic SDK for Claude</td><td>No vendor SDKs, thin HTTP clients</td></tr>
+        <tr><td>Platforms</td><td>Windows adapter only</td><td>macOS on Apple silicon, Windows and Linux in preview</td></tr>
+        <tr><td>Stopping</td><td>Typed <code>stop</code> or a correction</td><td>Esc twice, or moving the mouse or keyboard</td></tr>
+        <tr><td>State today</td><td>Proven in simulation only (121 tests). No real desktop, engine or provider run yet</td><td>Released app, version 0.3.0</td></tr>
+      </table></div>
+      <p class="note">Both default to a dry run. The Freefall column is taken from its public README, not from running it. StarLight's folder layout follows Freefall's.</p>
+    </div>
+  </section>
+</main>
+<script>
+const tabs = [...document.querySelectorAll('[role="tab"]')];
+function show(name) {
+  if (!document.getElementById(name)) name = 'files';
+  for (const tab of tabs) {
+    const on = tab.getAttribute('aria-controls') === name;
+    tab.setAttribute('aria-selected', on);
+    document.getElementById(tab.getAttribute('aria-controls')).hidden = !on;
+  }
+}
+for (const tab of tabs) tab.addEventListener('click', () => { location.hash = tab.getAttribute('aria-controls'); });
+addEventListener('hashchange', () => show(location.hash.slice(1)));
+show(location.hash.slice(1));
+</script>
+</body>
+</html>

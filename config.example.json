@@ -1,0 +1,16 @@
+{
+  "capture_hz": 10.0,
+  "ring_max_frames": 32,
+  "thumbnail_wh": [32, 18],
+  "retrieval_k": 2,
+  "request_deadline_s": 10.0,
+  "effect_deadline_s": 2.0,
+  "max_consecutive_waits": 3,
+  "dry_run": true,
+  "gate_max_frame_age_ms": 500.0,
+  "model": "local-sim-vlm",
+  "max_tokens": 96,
+  "context_window": 8192,
+  "enabled_commands": ["click", "wait", "done"],
+  "log_path": null
+}
