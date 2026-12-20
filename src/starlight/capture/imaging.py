@@ -112,6 +112,46 @@ def encode_image(image: Image, fmt: str = "auto", quality: int = 70) -> tuple[by
     return encode_png(image), "image/png"
 
 
+def decode_png(data: bytes) -> Image:
+    """Decode a PNG written by encode_png (8-bit gray or RGB, no row filters)."""
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("not a PNG")
+    position, header, compressed = 8, None, b""
+    while position + 8 <= len(data):
+        length = struct.unpack(">I", data[position:position + 4])[0]
+        tag = data[position + 4:position + 8]
+        body = data[position + 8:position + 8 + length]
+        if tag == b"IHDR":
+            header = struct.unpack(">IIBBBBB", body)
+        elif tag == b"IDAT":
+            compressed += body
+        position += 12 + length
+    if header is None or header[2] != 8 or header[3] not in (0, 2) or header[6] != 0:
+        raise ValueError("unsupported PNG")
+    width, height = header[0], header[1]
+    channels = 1 if header[3] == 0 else 3
+    raw = zlib.decompress(compressed)
+    stride = width * channels + 1
+    if len(raw) != stride * height or any(raw[y * stride] for y in range(height)):
+        raise ValueError("unsupported PNG")
+    return Image((width, height), channels,
+                 b"".join(raw[y * stride + 1:(y + 1) * stride] for y in range(height)))
+
+
+def decode_image(data: bytes, mime: str) -> Image:
+    """Pixels of an uploaded frame. PNG needs nothing; JPEG needs Pillow."""
+    if mime == "image/png":
+        return decode_png(data)
+    if mime == "image/jpeg":
+        if not jpeg_available():
+            raise ValueError("this server cannot read JPEG frames: install Pillow")
+        import io
+        import PIL.Image
+        picture = PIL.Image.open(io.BytesIO(data)).convert("RGB")
+        return Image(picture.size, 3, picture.tobytes())
+    raise ValueError(f"unsupported image type {mime!r}")
+
+
 def region_diff(a: Image, b: Image, bbox: BBox) -> float:
     """Mean absolute pixel difference inside bbox, in [0, 1]. 1.0 if the images differ in shape."""
     if a.wh != b.wh or a.channels != b.channels:

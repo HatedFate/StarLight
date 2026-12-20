@@ -12,6 +12,10 @@ class Options:
     endpoint: str | None = None
     model: str | None = None
     chat_path: str | None = None           # with endpoint: replaces /v1/chat/completions
+    server: str | None = None              # a StarLight server (ws://...): the session's brain
+                                           # runs there, next to the model
+    token_env: str | None = None           # environment variable holding that server's token
+    token: str | None = None               # or the token itself, held in memory only
 
     # the API key: an environment variable, a file, or a value held in memory only
     key_env: str | None = None

@@ -68,7 +68,7 @@ class Window:
         self.status.grid(row=1, column=1, sticky="nw")
 
         self.vars = {name: tk.StringVar() for name in
-                     ("source", "endpoint", "model", "provider", "api_key", "key_env", "host",
+                     ("source", "server", "endpoint", "model", "provider", "api_key", "key_env", "host",
                       "commands", "coordinates", "task")}
         self.execute = tk.BooleanVar(value=False)
         self.history = tk.BooleanVar(value=False)
@@ -90,6 +90,7 @@ class Window:
         row("source", "Runs on", self.source_box, 0)
         row("provider", "Provider", ttk.Combobox(model, state="readonly", values=PROVIDERS,
                                                  textvariable=self.vars["provider"]), 1)
+        row("server", "StarLight server", ttk.Entry(model, textvariable=self.vars["server"]), 7)
         row("endpoint", "Server address", ttk.Entry(model, textvariable=self.vars["endpoint"]), 2)
         row("model", "Model", ttk.Entry(model, textvariable=self.vars["model"]), 3)
         row("host", "Launch on (ssh)", ttk.Entry(model, textvariable=self.vars["host"]), 4)
@@ -163,7 +164,7 @@ class Window:
     def _load_fields(self) -> None:
         s = self.settings
         self.source_box.current(SOURCES.index(s.source))
-        for name in ("endpoint", "model", "provider", "key_env", "host", "commands",
+        for name in ("server", "endpoint", "model", "provider", "key_env", "host", "commands",
                      "coordinates"):
             self.vars[name].set(getattr(s, name))
         self.history.set(s.history)
@@ -171,7 +172,7 @@ class Window:
     def read_fields(self) -> Settings:
         s = self.settings
         s.source = SOURCES[max(0, self.source_box.current())]
-        for name in ("endpoint", "model", "provider", "key_env", "host", "commands",
+        for name in ("server", "endpoint", "model", "provider", "key_env", "host", "commands",
                      "coordinates"):
             setattr(s, name, self.vars[name].get().strip())
         s.execute, s.history = bool(self.execute.get()), bool(self.history.get())
@@ -189,6 +190,7 @@ class Window:
         source = SOURCES[max(0, self.source_box.current())]
         provider = self.vars["provider"].get()
         visible = {"simulator": ("source",),
+                   "server": ("source", "server", "api_key"),
                    "endpoint": ("source", "endpoint", "model", "api_key", "key_env"),
                    "provider": ("source", "provider", "model", "api_key", "key_env"),
                    "launch": ("source", "model", "host")}[source]
@@ -208,8 +210,10 @@ class Window:
         self.rows["provider"][1].configure(state=picking)
         self.coordinates_box.configure(state=picking)
         self.commands_box.configure(state=editing)
-        for key in ("endpoint", "model", "host", "api_key", "key_env"):
+        for key in ("server", "endpoint", "model", "host", "api_key", "key_env"):
             self.rows[key][1].configure(state=editing)
+        self.rows["api_key"][0].configure(text="Server token" if source == "server"
+                                          else "API key")
         simulator = source == "simulator"
         self.execute_box.configure(state="disabled" if self.running or simulator else "normal")
         self.history_box.configure(state=editing)

@@ -85,6 +85,20 @@ def error_detail(body) -> str | None:
 
 
 def to_messages(prompt: Prompt, image_url: Callable[[Frame], str]) -> list[dict]:
+    if prompt.turns:
+        messages: list[dict] = [{"role": "system", "content": prompt.system}]
+        for turn in prompt.turns:
+            if turn.role == "assistant":
+                messages.append({"role": "assistant", "content": turn.text})
+                continue
+            parts: list[dict] = [{"type": "text", "text": turn.text}]
+            if turn.frame is not None:
+                part = {"type": "image_url", "image_url": {"url": image_url(turn.frame)}}
+                if prompt.session_id:      # a stable identity lets vLLM reuse its processing
+                    part["uuid"] = f"{prompt.session_id}-{turn.frame.id}"
+                parts.append(part)
+            messages.append({"role": "user", "content": parts})
+        return messages
     content: list[dict] = [{"type": "text", "text": prompt.task_text}]
     for label, frame in prompt.history:
         content.append({"type": "text", "text": label})
@@ -106,10 +120,14 @@ class ModelClient:
     def _image_url(self, frame: Frame) -> str:
         uri = self._uris.get(frame.id)
         if uri is None:
-            data, mime = encode_image(frame.image, self.cfg.image_format, self.cfg.jpeg_quality)
+            if frame.encoded is not None:
+                data, mime = frame.encoded, frame.encoded_mime
+            else:
+                data, mime = encode_image(frame.image, self.cfg.image_format,
+                                          self.cfg.jpeg_quality)
             uri = f"data:{mime};base64," + base64.b64encode(data).decode()
             self._uris[frame.id] = uri
-            while len(self._uris) > 8:
+            while len(self._uris) > (64 if self.cfg.conversation else 8):
                 del self._uris[next(iter(self._uris))]
         return uri
 
@@ -119,6 +137,8 @@ class ModelClient:
                    "messages": to_messages(req.prompt, self._image_url)}
         if self.cfg.reasoning_effort:
             payload["reasoning_effort"] = self.cfg.reasoning_effort
+        if req.prompt.session_id:
+            payload["session_id"] = req.prompt.session_id
         return payload
 
     async def stream(self, req: Request) -> AsyncIterator[Delta]:

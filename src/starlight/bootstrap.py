@@ -54,6 +54,26 @@ def make_desktop(name: str, config: Config, execute: bool):
     raise ValueError(f"unknown desktop {name!r}; choose from {', '.join(DESKTOPS)}")
 
 
+def server_token(options: Options) -> str | None:
+    """The token for a StarLight server: given directly, or read from the environment."""
+    import os
+    if options.token:
+        return options.token
+    if options.token_env:
+        value = os.environ.get(options.token_env)
+        if not value:
+            raise ValueError(f"environment variable {options.token_env} is not set")
+        return value
+    return None
+
+
+def remote_session(config: Config, desktop, options: Options, on_notify=None):
+    """A session whose brain runs on a StarLight server (see docs/STATEFUL_DESIGN.md)."""
+    from .client.remote import RemoteSession
+    return RemoteSession(config, desktop, options.server, token=server_token(options),
+                         on_notify=on_notify)
+
+
 async def connect(config: Config, options: Options, say: Callable[[str], None] = print):
     """Pick where the model runs. Returns (config, transport, server or None).
 

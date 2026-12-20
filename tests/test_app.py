@@ -238,16 +238,17 @@ class WindowTests(unittest.TestCase):
         window = self.window
         shown = lambda: {k for k, (_, w) in window.rows.items() if w.winfo_manager()}
         self.assertEqual(shown(), {"source"})
-        for index, expected in ((1, {"source", "endpoint", "model", "api_key", "key_env"}),
-                                (2, {"source", "provider", "model", "api_key", "key_env"}),
-                                (3, {"source", "model", "host"})):
+        for index, expected in ((1, {"source", "server", "api_key"}),
+                                (2, {"source", "endpoint", "model", "api_key", "key_env"}),
+                                (3, {"source", "provider", "model", "api_key", "key_env"}),
+                                (4, {"source", "model", "host"})):
             window.source_box.current(index)
             window._on_source()
             self.assertEqual(shown(), expected)
         self.assertEqual(str(window.task_entry.cget("state")), "disabled")
 
     def test_missing_fields_are_explained_not_started(self):
-        self.window.source_box.current(1)
+        self.window.source_box.current(2)
         self.window._on_source()
         self.window.vars["endpoint"].set("gpu1")
         self.window.on_start()

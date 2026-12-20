@@ -60,6 +60,11 @@ class Config:
     message_overhead_tokens: int = 32
 
     # command parser
+    # conversation mode: one growing prompt per session, so the server can keep its state
+    conversation: bool = False
+    conversation_keep_frames: int = 3      # frames carried into a fresh conversation
+    conversation_rebase_fraction: float = 0.70   # start afresh past this share of the context
+
     parser_max_bytes: int = 1024
     parser_lenient: bool = False           # skip blank/code-fence lines before the command
     coordinate_space: str = "pixel"        # what the model answers in: pixel or norm1000

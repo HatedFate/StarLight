@@ -17,14 +17,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from ..bootstrap import connect, make_desktop, session_config
+from ..bootstrap import connect, make_desktop, remote_session, session_config
 from ..core.config import Config
 from ..notices import format_notice, pause_hint
 from ..options import Options
 from ..core.records import Mode
 
-SOURCES = ("simulator", "endpoint", "provider", "launch")
-SOURCE_LABELS = {"simulator": "Simulator (offline demo)", "endpoint": "Server that is running",
+SOURCES = ("simulator", "server", "endpoint", "provider", "launch")
+SOURCE_LABELS = {"simulator": "Simulator (offline demo)",
+                 "server": "StarLight server (stateful)", "endpoint": "Model server that is running",
                  "provider": "Hosted API", "launch": "Launch vLLM / SGLang"}
 
 
@@ -45,6 +46,7 @@ class Settings:
 
     source: str = "simulator"
     endpoint: str = "http://127.0.0.1:8000"
+    server: str = "ws://127.0.0.1:8700"
     model: str = ""
     provider: str = "gpt"
     key_env: str = ""              # name of an environment variable, as an alternative
@@ -83,10 +85,13 @@ class Settings:
         """These settings as the Options the rest of the system reads."""
         src = self.source
         return Options(
+            server=self.server.strip() if src == "server" else None,
+            token=(api_key or None) if src == "server" else None,
             provider=self.provider if src == "provider" else None,
             endpoint=self.endpoint.strip() if src == "endpoint" else None,
             model=self.model.strip() or None,
-            key_env=self.key_env.strip() or None, api_key=api_key or None,
+            key_env=self.key_env.strip() or None,
+            api_key=(api_key or None) if src != "server" else None,
             host=(self.host.strip() or None) if src == "launch" else None,
             execute=self.execute, history=self.history,
             commands=self.commands.strip() or None, allow_open=tuple(self.allow_open),
@@ -95,7 +100,10 @@ class Settings:
 
     def problem(self, api_key: str | None = None) -> str | None:
         """Why these settings cannot start a session, in words for the user. None if fine."""
-        if self.source == "endpoint":
+        if self.source == "server":
+            if not self.server.strip().startswith(("ws://", "wss://")):
+                return "Enter the StarLight server address, starting with ws:// or wss://."
+        elif self.source == "endpoint":
             if not self.endpoint.strip().startswith(("http://", "https://")):
                 return "Enter the server address, starting with http:// or https://."
             if not self.model.strip():
@@ -194,6 +202,8 @@ class Session:
             get_provider(options.provider)           # a bad name fails before anything opens
         config = session_config(Config(), options)
         desktop = None if check else make_desktop(options.desktop, config, options.execute)
+        if options.server:
+            return config, None, nothing, desktop, {"remote": options}
         try:
             config, transport, server = await connect(config, options, say=self._say)
         except BaseException:
@@ -209,6 +219,9 @@ class Session:
         self.busy = True
         stop = None
         try:
+            if settings.source == "server":
+                self._emit("check", await self._check_server(settings, api_key))
+                return
             config, transport, stop, _, _ = await self._connect(settings, api_key, check=True)
             result = await probe(config, transport)
             self._emit("check", "\n".join(result.lines()))
@@ -218,6 +231,19 @@ class Session:
             if stop is not None:
                 await stop()
             self.busy = False
+
+    async def _check_server(self, settings: Settings, token) -> str:
+        """Can a session be opened on the StarLight server? Opens one and closes it."""
+        from ..core.clock import SystemClock
+        from ..sim import SimulatedDesktop
+        options = settings.to_options(token, check=True)
+        probe = remote_session(Config(), SimulatedDesktop(SystemClock()), options)
+        try:
+            await probe.connect()
+        except RuntimeError as error:
+            return f"reached:     no\ndetail:      {error}"
+        await probe._ws.close()
+        return "reached:     yes\nauthorized:  yes\nsession:     the server accepted a session"
 
     async def _run(self, settings: Settings, api_key) -> None:
         from ..runtime import Runtime
@@ -232,13 +258,19 @@ class Session:
             def show(note) -> None:
                 self._say(format_notice(note))
                 runtime = self._runtime
-                hint = pause_hint(note, runtime.model.last_error_detail if runtime else None)
+                hint = pause_hint(note, runtime.error_detail if runtime else None)
                 if hint:
                     self._say("           " + hint)
-                self._emit("mode", runtime.controller.mode.value if runtime else "")
+                self._emit("mode", runtime.mode.value if runtime else "")
 
-            self._runtime = runtime = Runtime(config, desktop, transport, on_notify=show,
-                                              **extras)
+            if "remote" in extras:
+                runtime = remote_session(config, desktop, extras["remote"], on_notify=show)
+                await runtime.connect()
+                self._say(f"connected to the StarLight server at {settings.server}")
+                self._runtime = runtime
+            else:
+                self._runtime = runtime = Runtime(config, desktop, transport, on_notify=show,
+                                                  **extras)
             runner = asyncio.create_task(runtime.run())
             self._say("simulator: input goes to a simulated desktop, not this computer"
                       if settings.source == "simulator" else
@@ -250,7 +282,7 @@ class Session:
             last = None
             while not runner.done():
                 await asyncio.sleep(0.2)
-                mode = runtime.controller.mode.value
+                mode = runtime.mode.value
                 if mode != last:
                     self._emit("mode", mode)
                     last = mode
