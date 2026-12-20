@@ -20,17 +20,19 @@ fast = ["pillow"]
 # A session whose brain runs on a StarLight server next to the model.
 remote = ["websockets>=13", "pillow"]
 server = ["websockets>=13", "pillow"]
+# Building StarLight.app (packaging/build_macos.py) bundles the agent with PyInstaller.
 bundle = ["pyinstaller>=6.6"]
 
 [project.scripts]
 starlight = "starlight.cli:main"
 starlight-server = "starlight.server.__main__:main"
-
-[project.gui-scripts]
-starlight-app = "starlight.app.__main__:main"
+starlight-agent = "starlight.app.service:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+starlight = ["app/assets/*.png"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

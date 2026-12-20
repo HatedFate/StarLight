@@ -8,7 +8,7 @@
     server, client          the two halves of a remote session; they share only
                             core and protocol and never import each other
     options, bootstrap, notices, serve   choosing and starting what a session needs
-    cli, app                the two front ends
+    cli, app                the command line, and what the native shells (apps/) sit on
 
 If this test fails, move the code, not the rule.
 """
@@ -84,14 +84,15 @@ class LayoutTests(unittest.TestCase):
                 if name.startswith("starlight."):
                     self.assertTrue(name.startswith("starlight.core"), f"{path.name}: {name}")
 
-    def test_only_the_adapters_and_the_app_touch_os_or_gui_libraries(self):
-        allowed = {"act/adapters", "app", "serve"}          # serve starts processes, no GUI
+    def test_only_the_adapters_touch_the_os_and_nothing_draws_an_interface(self):
+        """Interfaces are the native shells in apps/. The Python package has none."""
         for path in sorted((SRC / "starlight").rglob("*.py")):
             rel = path.relative_to(SRC / "starlight").as_posix()
-            if any(rel.startswith(prefix) for prefix in allowed):
-                continue
             used = {name.split(".")[0] for name in imports(path, "starlight")}
-            self.assertFalse(used & {"ctypes", "tkinter"}, f"{rel} imports {used & {'ctypes', 'tkinter'}}")
+            self.assertFalse(used & {"tkinter", "gi", "PyQt6", "PySide6"},
+                             f"{rel} imports a GUI toolkit")
+            if not rel.startswith("act/adapters"):
+                self.assertNotIn("ctypes", used, f"{rel} imports ctypes")
 
 
 if __name__ == "__main__":

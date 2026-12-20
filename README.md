@@ -12,7 +12,7 @@ Gemini) can be used instead with your own key.
 Python 3.11 or newer on macOS, Windows or Linux. Nothing else is required.
 
 ```
-pip install .                 # the `starlight` command and the `starlight-app` window
+pip install .                 # the `starlight` command and the `starlight-agent` process
 pip install ".[fast]"         # optional: JPEG screenshots (smaller uploads)
 pip install ".[claude]"       # optional: the Claude provider
 pip install ".[vllm]"         # optional, Linux with a GPU: serve a model on this machine
@@ -21,59 +21,34 @@ pip install ".[sglang]"       # optional, Linux with a GPU: the alternative engi
 
 ## The app
 
-```
-starlight-app                 # or: python -m starlight.app
-```
+StarLight's interface is a text box in the style of the system search bar. It is
+native on each OS; the agent behind it is the same Python process everywhere
+(`starlight-agent`). See [docs/UI_PLAN.md](docs/UI_PLAN.md).
 
-One window: choose where the model runs (a StarLight server, a model server that
-is already running, a hosted API, or launch vLLM/SGLang), press **Check
-connection**, then **Start session** and type a task. A line typed during a
-task corrects it. **Stop** or Esc pauses; **Resume** and **Approve** continue.
-The app starts as a dry run every time; real input needs the checkbox and a
-confirmation. An API key typed into the window stays in memory and is never
-saved; the other fields are remembered. The thumbnail and the app icon are
-blank placeholders for now.
+| OS | Shell | State | Show and hide the text box |
+|---|---|---|---|
+| macOS | Swift, in `apps/macos` | Built and run | Click the Dock icon, or press Option-Space |
+| Windows | C#, in `apps/windows` | Written, never built | Ctrl+Alt+Space, or the tray icon |
+| Linux | GTK 4, in `apps/linux` | Written, never run | Start the app again (bind it to a shortcut) |
 
-### Voice input
+Type what you want and press Enter. Replies appear under the box. It connects by
+itself when it starts and again if the connection drops, and typing always
+works: there is no session to start or resume by hand. It starts as a dry run
+every time; real input is a switch in Settings. On macOS the token is kept in
+the Keychain, and the text box is left out of the screenshots sent to the model.
 
-The task box is for typing by default. **Mic** turns speech into text in the
-same box, so it can be read and edited before **Send**; **Stop mic** or Send
-ends listening. The app never records audio itself:
-
-| OS | What Mic does | Needs |
-|---|---|---|
-| macOS | Starts the system's Dictation for the task box | Dictation switched on in System Settings > Keyboard |
-| Windows | Opens voice typing (the Windows key + H shortcut) | "Online speech recognition" switched on |
-| Linux | Nothing built in; says so | A `voice_command` (below) |
-
-Siri has no API that gives an app a transcript; Dictation is the system
-speech-to-text an app can start. On any OS, set `voice_command` in the settings
-file to a program that listens and prints what it heard (a whisper.cpp or Vosk
-script, for example). Mic then runs it and puts its output in the box; a second
-press asks it to finish.
-
-None of the system routes has been spoken into yet. On macOS the app can reach
-Dictation (checked), but whether the words land correctly in the Tk text box
-is untested; on Windows the injected shortcut is untested.
-
-The window uses Tk, which ships with Python on Windows and macOS. On Linux
-install it once: `sudo apt install python3-tk` (Debian, Ubuntu) or
-`sudo dnf install python3-tkinter` (Fedora).
-
-To build a double-clickable app for the OS you are on:
+Build the macOS app:
 
 ```
-pip install ".[bundle]"
-python packaging/build_app.py
+pip install ".[bundle,remote]"
+python packaging/build_macos.py        # writes dist/StarLight.app
 ```
 
-This writes `dist/StarLight.app` on macOS, `dist/StarLight/StarLight.exe` on
-Windows, and `dist/StarLight/StarLight` plus a `starlight.desktop` menu entry
-on Linux. A bundle can only be built on the OS it is for. The macOS bundle is
-not notarized: on another Mac, open it the first time with right-click > Open.
-On macOS the app itself needs Screen Recording and Accessibility permission
-(System Settings > Privacy & Security) before it can watch or control the
-screen.
+The first launch asks for Screen Recording permission for StarLight; real input
+also needs Accessibility. Both are under System Settings > Privacy & Security.
+The app is signed for this Mac only; other Macs need a Developer ID signature.
+
+Without a shell, StarLight runs from the command line: see Running the agent.
 
 ## Tests
 
@@ -139,12 +114,13 @@ src/starlight/
   serve/                  launch vLLM or SGLang, here or over ssh
 
   cli.py                  the command line (`starlight`)
-  app/                    the window (`starlight-app`)
+  app/                    what the native shells sit on
     session.py            session thread and saved settings; no GUI code
-    window.py             the Tk window
-    voice.py              voice input for the task box
 
-packaging/                build a double-clickable app for this OS
+apps/macos/               the macOS shell (Swift): text box, settings, Dock and shortcut
+apps/windows/             the Windows shell (C#, WinUI 3); never built
+apps/linux/               the Linux shell (GTK 4); never run
+packaging/                build_macos.py builds StarLight.app
 docs/TESTING.md           what is tested, and how to test what is not
 tests/                    unittest suite (also discoverable by pytest)
   sim/                    test support only: a fake desktop and a scripted model

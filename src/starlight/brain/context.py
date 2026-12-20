@@ -71,10 +71,13 @@ def system_prompt(enabled: tuple[str, ...], *, coordinate_space: str = "pixel",
         lines = ["You control one desktop for the user. Every reply is exactly one JSON "
                  "object on one line and nothing else. It says whether you are acting or "
                  "talking:",
-                 '  {"command": "click 320 180"}    to act: one command from the list below',
-                 '  {"response": "Hello! What should I do?"}    to talk: answer or ask the '
-                 'user when no action is needed',
-                 "Never put both in one reply. Allowed commands:"]
+                 '  {"kind": "command", "command": "click 320 180"}    to act: one command '
+                 'from the list below',
+                 '  {"kind": "response", "response": "..."}    to talk: answer the user in '
+                 'your own words, or ask a question, when no action on the desktop is needed',
+                 "Decide which kind first. Greetings, questions about you or about what is on "
+                 "screen, and anything you cannot do with the commands get a response. Never "
+                 "put both in one reply. Allowed commands:"]
     else:
         lines = ["You control one desktop. Reply with exactly one command on one line.",
                  "Allowed commands:"]

@@ -60,6 +60,42 @@ def parse_line(line: str, image_wh: tuple[int, int], enabled: tuple[str, ...]) -
     return CommandParser(image_wh, enabled)._parse(line)
 
 
+def reply_schema(enabled: tuple[str, ...], max_response_chars: int = 600) -> dict:
+    """JSON schema for one reply, for servers that can constrain output to a schema.
+
+    `kind` comes first, so the model decides whether it is acting or talking before it
+    writes anything else. The command is one line of the grammar, limited to the enabled
+    commands by a pattern. The parser still checks everything: this only keeps the model
+    from producing a reply that could not be valid."""
+    n, s, text = "(0|[1-9][0-9]{0,3})", "-?(0|[1-9][0-9]{0,3})", '"([^"\\\\]|\\\\.){1,300}"'
+    forms = {
+        "move": f"move {n} {n}",
+        "click": f"click {n} {n}( (left|right|middle))?( x[1-3])?",
+        "double": f"double {n} {n}",
+        "drag": f"drag {n} {n} {n} {n}",
+        "scroll": f"scroll {n} {n} {s} {s}",
+        "type": f"type {text}",
+        "press": "press [a-z0-9]+(\\+[a-z0-9]+){0,3}",
+        "hold": "hold (ctrl|alt|shift|cmd)",
+        "release": "release (ctrl|alt|shift|cmd)",
+        "focus": "focus #[1-9][0-9]{0,5}",
+        "press_element": "press #[1-9][0-9]{0,5}",
+        "type_element": f"type #[1-9][0-9]{{0,5}} {text}",
+        "open": f"open {text}",
+        "wait": "wait [1-9][0-9]{0,3}",
+        "done": f"done {text}",
+    }
+    pattern = "^(" + "|".join(forms[name] for name in enabled if name in forms) + ")$"
+    act = {"type": "object", "additionalProperties": False, "required": ["kind", "command"],
+           "properties": {"kind": {"const": "command"},
+                          "command": {"type": "string", "pattern": pattern}}}
+    talk = {"type": "object", "additionalProperties": False, "required": ["kind", "response"],
+            "properties": {"kind": {"const": "response"},
+                           "response": {"type": "string", "minLength": 1,
+                                        "maxLength": max_response_chars}}}
+    return {"anyOf": [act, talk]}
+
+
 def command_enabled(command: "Command", enabled: tuple[str, ...]) -> bool:
     """Is this parsed command one of the enabled ones? A two-click left click may come
     from either `click ... x2` or `double`."""
@@ -161,6 +197,7 @@ class CommandParser:
         if not isinstance(reply, dict):
             raise ParseError("bad_json")
         keys = {str(key).lower(): value for key, value in reply.items()}
+        keys.pop("kind", None)                        # says which of the two follows
         if ("command" in keys) == ("response" in keys):
             raise ParseError("need_command_or_response")
         if "response" in keys:

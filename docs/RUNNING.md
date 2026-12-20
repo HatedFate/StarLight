@@ -101,7 +101,7 @@ python -m starlight --desktop auto \
 Both are dry runs: proposals are shown and no input is sent. Add `--execute`
 only after the manual steps in StarLight's `docs/TESTING.md` pass on your OS.
 
-### In the app (`starlight-app`)
+### In the app (Settings)
 
 | Way | Runs on | Fields |
 |---|---|---|

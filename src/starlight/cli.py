@@ -108,6 +108,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-edge", type=int, help="long edge of the image sent to the model")
     parser.add_argument("--reasoning-effort",
                         help="reasoning_effort for hosted APIs that accept it (e.g. none, low)")
+    parser.add_argument("--no-constrain", action="store_true",
+                        help="with --endpoint or --model: do not ask the server to enforce "
+                             "the reply format")
     parser.add_argument("--history", action="store_true",
                         help="attach relevant earlier screens to every task")
     parser.add_argument("--model", help="model to serve with vLLM or SGLang (hub id or path), "
@@ -138,7 +141,8 @@ def options_from_args(args, engine_args: list[str]) -> Options:
         desktop=args.desktop or "auto", execute=args.execute, history=args.history,
         commands=args.commands, allow_open=tuple(args.allow_open or ()),
         coordinates=args.coordinates, max_edge=args.max_edge,
-        reasoning_effort=args.reasoning_effort, from_config_file=bool(args.config),
+        reasoning_effort=args.reasoning_effort, constrain=not args.no_constrain,
+        from_config_file=bool(args.config),
         check=args.check)
 
 

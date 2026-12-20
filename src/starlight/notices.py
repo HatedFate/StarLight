@@ -9,6 +9,8 @@ def format_notice(note) -> str:
     """One line for a Notify effect. Never includes typed text or screenshots."""
     if note.kind == "say":
         return f"model: {note.text}"
+    if note.kind == "dry_run":
+        return f"proposed: {note.text}   (dry run: not sent)"
     detail = " ".join(f"{key}={value}" for key, value in note.ids.items() if key in _SHOWN)
     return f"{note.kind:<10} {detail} {note.text}".rstrip()
 
@@ -31,5 +33,6 @@ def pause_hint(note, error_detail: str | None = None, *, console: bool = False) 
     if reason == "takeover":
         return f"you touched the mouse or keyboard; {do('resume')} to continue"
     if reason == "dry_run":
-        return f"dry run: nothing was sent; {do('resume')} asks again"
+        return (f"nothing was sent. {do('resume').capitalize()} to ask again, or turn on "
+                "real input to have it carried out")
     return None

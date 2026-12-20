@@ -102,7 +102,8 @@ async def connect(config: Config, options: Options, say: Callable[[str], None] =
         else:
             transport = HttpTransport.from_env(options.endpoint, options.key_env,
                                                chat_path=options.chat_path)
-        return dataclasses.replace(config, model=options.model or config.model), transport, None
+        return dataclasses.replace(config, model=options.model or config.model,
+                                   constrain_output=options.constrain), transport, None
     if not options.model:
         raise ValueError("give a model to launch a server, or an endpoint, or a provider")
     from .serve import launch
@@ -112,4 +113,5 @@ async def connect(config: Config, options: Options, say: Callable[[str], None] =
         ssh_port=options.ssh_port, identity=options.identity,
         remote_python=options.remote_python, allow_download=options.allow_download,
         extra=tuple(options.engine_args))
-    return dataclasses.replace(config, model=options.model), HttpTransport(server.base_url), server
+    return (dataclasses.replace(config, model=options.model, constrain_output=options.constrain),
+            HttpTransport(server.base_url), server)

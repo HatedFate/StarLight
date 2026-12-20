@@ -43,5 +43,6 @@ class Options:
     coordinates: str | None = None         # pixel or norm1000
     max_edge: int | None = None
     reasoning_effort: str | None = None
+    constrain: bool = True                 # vLLM/SGLang: make the server enforce the reply schema
     from_config_file: bool = False         # a config file was given: do not add live defaults
     check: bool = False                    # a connectivity check, not a session

@@ -194,7 +194,7 @@ in.
 |---|---|---|---|
 | Decision model | A vision-language model | Built | `providers/` |
 | Retrieval of earlier screens | A joint text-and-image embedding model | Interface only; live sessions rank by recency and change | The `Embedder` protocol in `capture/memory.py` |
-| Voice input | A speech-to-text model | Uses the OS's own dictation, or a local command | `app/voice.py` |
+| Voice input | A speech-to-text model | Not built | The native shells (`apps/`) |
 | Finding a target by description | A small grounding model | Not built | A second model client, called by the controller |
 | Checking that a task is really done | The decision model or a cheaper judge | Not built for live sessions | The `completion_check` hook on the session |
 | Spotting sensitive actions | A classifier | Not built | The `permission` hook on the gate (on the PC) |

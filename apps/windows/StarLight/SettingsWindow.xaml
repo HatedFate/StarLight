@@ -1,0 +1,54 @@
+<Window
+    x:Class="StarLight.SettingsWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="StarLight Settings">
+    <Window.SystemBackdrop>
+        <MicaBackdrop />
+    </Window.SystemBackdrop>
+    <ScrollViewer Padding="24">
+        <StackPanel Spacing="12" MaxWidth="520">
+            <ComboBox x:Name="Source" Header="Runs on" HorizontalAlignment="Stretch"
+                      SelectionChanged="OnSourceChanged">
+                <ComboBoxItem Content="StarLight server (stateful)" Tag="server" />
+                <ComboBoxItem Content="Model server that is running" Tag="endpoint" />
+                <ComboBoxItem Content="Hosted API" Tag="provider" />
+                <ComboBoxItem Content="Launch vLLM / SGLang" Tag="launch" />
+            </ComboBox>
+            <TextBox x:Name="Server" Header="StarLight server" />
+            <TextBox x:Name="Endpoint" Header="Server address" />
+            <ComboBox x:Name="Provider" Header="Provider" HorizontalAlignment="Stretch">
+                <ComboBoxItem Content="GPT" Tag="gpt" />
+                <ComboBoxItem Content="Claude" Tag="claude" />
+                <ComboBoxItem Content="Gemini" Tag="gemini" />
+            </ComboBox>
+            <TextBox x:Name="Model" Header="Model" />
+            <TextBox x:Name="Host" Header="Launch on (ssh)" />
+            <PasswordBox x:Name="Token" Header="Token or API key" />
+            <ComboBox x:Name="Coordinates" Header="Coordinates" HorizontalAlignment="Stretch">
+                <ComboBoxItem Content="Pixels" Tag="pixel" />
+                <ComboBoxItem Content="0 to 1000 grid" Tag="norm1000" />
+            </ComboBox>
+            <ComboBox x:Name="Commands" Header="Commands" HorizontalAlignment="Stretch">
+                <ComboBoxItem Content="Click only" Tag="basic" />
+                <ComboBoxItem Content="Pointer and keyboard" Tag="all" />
+            </ComboBox>
+            <ToggleSwitch x:Name="Execute" Header="Send real mouse and keyboard input"
+                          OffContent="Off: only shows what it would do" OnContent="On: it acts" />
+            <ToggleSwitch x:Name="History" Header="Attach earlier screens to each task" />
+            <StackPanel Orientation="Horizontal" Spacing="8">
+                <Button Content="Check Connection" Click="OnCheck" />
+                <Button Content="Save and Connect" Style="{StaticResource AccentButtonStyle}"
+                        Click="OnSave" />
+            </StackPanel>
+            <TextBlock x:Name="CheckResult" FontFamily="Consolas" TextWrapping="Wrap"
+                       IsTextSelectionEnabled="True" />
+            <TextBlock Text="The token is stored in Windows Credential Manager."
+                       Opacity="0.6" FontSize="12" />
+            <TextBlock Text="Log" FontWeight="SemiBold" Margin="0,12,0,0" />
+            <TextBox x:Name="Log" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
+                     FontFamily="Consolas" FontSize="12" Height="180"
+                     ScrollViewer.VerticalScrollBarVisibility="Auto" />
+        </StackPanel>
+    </ScrollViewer>
+</Window>
