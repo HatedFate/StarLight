@@ -12,7 +12,14 @@ class Config:
     ring_max_frames: int = 32
     ring_max_bytes: int = 64 * 1024 * 1024
     thumbnail_wh: tuple[int, int] = (32, 18)
-    distinct_threshold: float = 0.002      # thumbnail difference that makes a frame distinct
+    distinct_threshold: float = 0.002      # mean thumbnail difference that makes a frame distinct
+    distinct_cell_threshold: float = 0.06  # or: one thumbnail cell differs by this much (small changes)
+    capture_idle_hz: float = 2.0           # capture rate while no task is running
+    model_max_edge: int = 1280             # long edge of the image a real adapter sends the model
+    settle_max_ms: float = 0.0             # wait up to this long for the screen to stop changing
+                                           # before a decision; 0 decides on the first fresh frame
+    image_format: str = "auto"             # png, jpeg (needs Pillow), or auto: jpeg if available
+    jpeg_quality: int = 70
 
     # visual retrieval
     retrieval_k: int = 2
@@ -21,6 +28,8 @@ class Config:
     weight_change: float = 0.10
     recency_tau_s: float = 30.0
     single_image_model: bool = False       # true disables retrieval
+    retrieval_without_embeddings: bool = False   # rank by recency and change when there is
+                                                 # no embedding (adapters without accessibility)
 
     # controller timing and limits
     request_deadline_s: float = 10.0
@@ -34,6 +43,14 @@ class Config:
     gate_max_frame_age_ms: float = 500.0   # newest frame must be this fresh at dispatch
     region_px: int = 32                    # target box side when no element is under the click
     region_threshold: float = 0.05         # pixel difference that counts as a changed region
+    open_allowlist: tuple[str, ...] = ()   # targets `open` may launch; compared case-insensitively
+    blocked_chords: tuple[str, ...] = (    # `press` chords that are never sent
+        "cmd+q", "cmd+shift+q", "alt+f4", "ctrl+alt+delete", "ctrl+cmd+q",
+        "cmd+alt+esc", "ctrl+shift+esc", "cmd+shift+delete", "cmd+alt+shift+esc")
+    confirm_keys: tuple[str, ...] = ()     # `press` chords that need user approval (e.g. "enter")
+    max_held_keys: int = 4
+    detect_takeover: bool = True           # pause when the user touches the mouse or keyboard
+    takeover_grace_s: float = 0.35         # ignore input this soon after our own
 
     # model request
     model: str = "local-sim-vlm"
@@ -44,15 +61,27 @@ class Config:
 
     # command parser
     parser_max_bytes: int = 1024
+    parser_lenient: bool = False           # skip blank/code-fence lines before the command
+    coordinate_space: str = "pixel"        # what the model answers in: pixel or norm1000
+    reasoning_effort: str | None = None    # sent to hosted APIs that accept it
     enabled_commands: tuple[str, ...] = ("click", "wait", "done")
 
     log_path: str | None = None            # JSONL of ids, timestamps and outcomes
 
     def __post_init__(self) -> None:
-        for name in ("thumbnail_wh", "enabled_commands"):
+        for name in ("thumbnail_wh", "enabled_commands", "open_allowlist", "blocked_chords",
+                     "confirm_keys"):
             object.__setattr__(self, name, tuple(getattr(self, name)))
         if self.capture_hz <= 0 or self.ring_max_frames < 1 or self.ring_max_bytes < 1:
             raise ValueError("capture_hz, ring_max_frames and ring_max_bytes must be positive")
+        if self.coordinate_space not in ("pixel", "norm1000"):
+            raise ValueError("coordinate_space must be pixel or norm1000")
+        if self.image_format not in ("auto", "png", "jpeg"):
+            raise ValueError("image_format must be auto, png or jpeg")
+        from .commands import ALL_COMMANDS
+        unknown = sorted(set(self.enabled_commands) - set(ALL_COMMANDS))
+        if unknown:
+            raise ValueError(f"unknown commands: {', '.join(unknown)}")
         if self.max_tokens < 1 or self.context_window <= self.max_tokens:
             raise ValueError("context_window must exceed max_tokens")
 

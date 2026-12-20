@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import probe as probe_module
-from .plan import Plan, ServeError, build_command, preflight
+from .plan import READY_PATHS, Plan, ServeError, build_command, preflight
 
 _POSIX = os.name == "posix"
 
@@ -108,7 +108,9 @@ async def probe_remote(host: str, model: str, *, remote_python: str = "python3",
 class Server:
     """A server process started by StarLight."""
 
-    def __init__(self, process, base_url: str, log_path: str, log_file, description: str) -> None:
+    def __init__(self, process, base_url: str, log_path: str, log_file, description: str,
+                 ready_paths: tuple[str, ...] = ("/health",)) -> None:
+        self.ready_paths = tuple(ready_paths)
         self.process = process
         self.base_url = base_url
         self.log_path = log_path
@@ -129,8 +131,12 @@ class Server:
             if self.process.returncode is not None:
                 raise ServeError(f"{self.description} exited with code {self.process.returncode} "
                                  f"before it was ready. Log: {self.log_path}\n{self.log_tail()}")
-            if await http_status(host, port) == 200:
+            status = await http_status(host, port, self.ready_paths[0], timeout_s=10.0)
+            if status == 200:
                 return
+            if status == 404 and len(self.ready_paths) > 1:
+                self.ready_paths = self.ready_paths[1:]     # this version lacks it
+                continue
             if asyncio.get_running_loop().time() >= deadline:
                 raise ServeError(f"{self.description} was not ready after {timeout_s:.0f} s. "
                                  f"Log: {self.log_path}")
@@ -159,7 +165,8 @@ class Server:
 
 
 async def start_process(argv: list[str], *, base_url: str, description: str,
-                        env: dict[str, str] | None = None, log_path: str | None = None) -> Server:
+                        env: dict[str, str] | None = None, log_path: str | None = None,
+                        ready_paths: tuple[str, ...] = ("/health",)) -> Server:
     """Start argv in its own process group with output going to a log file."""
     if log_path is None:
         handle, log_path = tempfile.mkstemp(prefix="starlight-serve-", suffix=".log")
@@ -174,7 +181,7 @@ async def start_process(argv: list[str], *, base_url: str, description: str,
     except OSError as error:
         log_file.close()
         raise ServeError(f"could not start {argv[0]}: {error}") from None
-    return Server(process, base_url, log_path, log_file, description)
+    return Server(process, base_url, log_path, log_file, description, ready_paths)
 
 
 @dataclass(frozen=True)
@@ -224,7 +231,8 @@ async def launch(model: str, *, timeout_s: float = 600.0, log_path: str | None =
         on_status(f"note: {note}")
     server = await start_process(prepared.argv, base_url=prepared.base_url,
                                  description=prepared.description, env=prepared.env,
-                                 log_path=log_path)
+                                 log_path=log_path,
+                                 ready_paths=READY_PATHS.get(prepared.plan.engine, ("/health",)))
     on_status(f"starting {prepared.description}; log: {server.log_path}")
     try:
         await server.wait_healthy(timeout_s)

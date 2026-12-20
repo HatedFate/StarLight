@@ -95,7 +95,7 @@ a { color: var(--accent); }
         <tr><td><code>starlight/providers/hosted.py</code></td><td>GPT, Gemini and Claude by name with the user's own API key. Claude goes through <code>claude.py</code>.</td></tr>
         <tr><td><code>starlight/capture/memory.py</code></td><td>Keeps the recent frames and finds the ones most relevant to the current instruction.</td></tr>
         <tr><td><code>starlight/act/adapters/windows.py</code></td><td>Screen capture and mouse input on Windows.<span class="tag">never run</span></td></tr>
-        <tr><td><code>starlight_engine/scheduler.py</code></td><td>Offline simulator engine, written in the style of vLLM's scheduler. Used only by the tests and <code>--simulate</code>.</td></tr>
+        <tr><td><code>starlight/sim/model.py</code></td><td>A scripted model behind the OpenAI streaming format. Used only by the tests, <code>--simulate</code> and the app's offline demo.</td></tr>
       </table></div>
     </div>
 
@@ -153,9 +153,9 @@ a { color: var(--accent); }
         <tr><td>After acting</td><td>Waits for a frame that shows the expected effect, else pauses</td><td>No general check is described</td></tr>
         <tr><td>Serving</td><td>Launches vLLM or SGLang itself, checks the model is installed, local or remote</td><td>Connects to a provider you name: OpenAI, Anthropic, Gemini, realtime, or a local server</td></tr>
         <tr><td>Dependencies</td><td>Standard library, vLLM on Linux, the Anthropic SDK for Claude</td><td>No vendor SDKs, thin HTTP clients</td></tr>
-        <tr><td>Platforms</td><td>Windows adapter only</td><td>macOS on Apple silicon, Windows and Linux in preview</td></tr>
+        <tr><td>Platforms</td><td>macOS, Windows and Linux (X11) adapters; only macOS capture has been run</td><td>macOS on Apple silicon, Windows and Linux in preview</td></tr>
         <tr><td>Stopping</td><td>Typed <code>stop</code> or a correction</td><td>Esc twice, or moving the mouse or keyboard</td></tr>
-        <tr><td>State today</td><td>Proven in simulation only (121 tests). No real desktop, engine or provider run yet</td><td>Released app, version 0.3.0</td></tr>
+        <tr><td>State today</td><td>Proven in simulation (156 tests) plus live screen capture on macOS. No real model reply or real input yet</td><td>Released app, version 0.3.0</td></tr>
       </table></div>
       <p class="note">Both default to a dry run. The Freefall column is taken from its public README, not from running it. StarLight's folder layout follows Freefall's.</p>
     </div>

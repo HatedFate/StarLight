@@ -1,0 +1,216 @@
+"""Strict one-line command parser. One parser instance serves one request.
+
+Grammar (one command per line, following Freefall's command grammar):
+
+    move X Y                click X Y [left|right|middle] [xN]     double X Y
+    drag X1 Y1 X2 Y2        scroll X Y DX DY                        wait MS
+    type "text"             press KEY[+KEY]                         hold KEY | release KEY
+    focus #N                press #N                                type #N "text"
+    open "target"           done "summary"
+
+Element forms are enabled by the names `press_element` and `type_element`.
+"""
+from __future__ import annotations
+
+import json
+import re
+
+from .keys import canonical, parse_chord
+from .records import (Click, Command, Delta, Done, Drag, Focus, Hold, Move, Open, Press,
+                      PressElement, Release, Scroll, Type, TypeElement, Wait)
+
+VERBS = ("move", "click", "double", "drag", "scroll", "type", "press", "hold", "release",
+         "focus", "open", "wait", "done")
+ALL_COMMANDS = (*VERBS, "press_element", "type_element")
+
+_N = r"(0|[1-9][0-9]{0,5})"
+_S = r"(0|-?[1-9][0-9]{0,4})"
+_ID = r"#([1-9][0-9]{0,5})"
+_STR = r'(".*")'
+_MOVE = re.compile(f"move {_N} {_N}")
+_CLICK = re.compile(f"click {_N} {_N}(?: (left|right|middle))?(?: x([1-3]))?")
+_DOUBLE = re.compile(f"double {_N} {_N}")
+_DRAG = re.compile(f"drag {_N} {_N} {_N} {_N}")
+_SCROLL = re.compile(f"scroll {_N} {_N} {_S} {_S}")
+_WAIT = re.compile(r"wait ([1-9][0-9]{0,3})")
+_TYPE = re.compile(f"type {_STR}")
+_TYPE_EL = re.compile(f"type {_ID} {_STR}")
+_PRESS = re.compile(r"press (\S+)")
+_PRESS_EL = re.compile(f"press {_ID}")
+_HOLD = re.compile(r"(hold|release) (\S+)")
+_FOCUS = re.compile(f"focus {_ID}")
+_OPEN = re.compile(f"open {_STR}")
+_DONE = re.compile(f"done {_STR}")
+
+MAX_TEXT = 512
+
+
+class ParseError(Exception):
+    pass
+
+
+class CommandParser:
+    def __init__(self, image_wh: tuple[int, int], enabled: tuple[str, ...],
+                 max_bytes: int = 1024, *, coordinate_space: str = "pixel",
+                 lenient: bool = False) -> None:
+        """coordinate_space "pixel": coordinates are pixels of the submitted image.
+        "norm1000": the model answers on a 0-1000 grid, which is scaled to the image here.
+        lenient: skip blank lines and code-fence lines before the command and ignore
+        spaces around it. The command itself is still parsed strictly."""
+        self.image_wh = image_wh
+        self.enabled = enabled
+        self.max_bytes = max_bytes
+        self.coordinate_space = coordinate_space
+        self.lenient = lenient
+        self.closed = False
+        self._buffer = ""
+        self._next_seq = 0
+
+    def feed(self, delta: Delta) -> Command | None:
+        """Returns the command once its line is complete. Raises ParseError to fail closed."""
+        if self.closed:
+            return None                               # trailing output is discarded
+        if delta.seq != self._next_seq:
+            self.closed = True
+            raise ParseError("out_of_order")
+        self._next_seq += 1
+        self._buffer += delta.text
+        if len(self._buffer.encode("utf-8")) > self.max_bytes and self.lenient:
+            self.closed = True
+            raise ParseError("line_too_long")
+        while True:
+            line, newline, rest = self._buffer.partition("\n")
+            if len(line.encode("utf-8")) > self.max_bytes:
+                self.closed = True
+                raise ParseError("line_too_long")
+            if self.lenient and newline and (not line.strip() or line.strip().startswith("```")):
+                self._buffer = rest                   # preamble line: keep looking
+                continue
+            break
+        if not newline and not delta.final:
+            return None
+        self.closed = True
+        if not newline and delta.finish_reason != "stop":
+            raise ParseError(f"abnormal_end_{delta.finish_reason}")
+        line = line[:-1] if line.endswith("\r") else line
+        return self._parse(line.strip() if self.lenient else line)
+
+    # ---- one line -----------------------------------------------------
+    def _need(self, name: str) -> None:
+        if name not in self.enabled:
+            raise ParseError("verb_not_enabled")
+
+    def _point(self, x: str, y: str, what: str) -> tuple[int, int]:
+        px, py = int(x), int(y)
+        width, height = self.image_wh
+        if self.coordinate_space == "norm1000":
+            if px > 1000 or py > 1000:
+                raise ParseError(f"{what}_outside_image")
+            px, py = min(width - 1, px * width // 1000), min(height - 1, py * height // 1000)
+        if px >= width or py >= height:
+            raise ParseError(f"{what}_outside_image")
+        return px, py
+
+    def _text(self, quoted: str, what: str, *, printable: bool) -> str:
+        try:
+            text = json.loads(quoted)
+        except ValueError:
+            raise ParseError(f"bad_{what}_arguments") from None
+        if not isinstance(text, str) or not text or len(text) > MAX_TEXT:
+            raise ParseError(f"bad_{what}_arguments")
+        if printable and any(ord(c) < 32 or ord(c) == 127 for c in text):
+            raise ParseError(f"bad_{what}_arguments")   # Enter and Tab go through `press`
+        return text
+
+    def _parse(self, line: str) -> Command:
+        verb = line.split(" ", 1)[0]
+        if verb not in VERBS:
+            raise ParseError("unknown_verb")
+
+        if verb in ("move", "click", "double", "drag", "scroll"):
+            self._need(verb)
+            pattern = {"move": _MOVE, "click": _CLICK, "double": _DOUBLE, "drag": _DRAG,
+                       "scroll": _SCROLL}[verb]
+            match = pattern.fullmatch(line)
+            if not match:
+                raise ParseError(f"bad_{verb}_arguments")
+            x, y = self._point(match[1], match[2], verb)
+            if verb == "move":
+                return Move(x, y)
+            if verb == "click":
+                return Click(x, y, match[3] or "left", int(match[4] or 1))
+            if verb == "double":
+                return Click(x, y, "left", 2)
+            if verb == "drag":
+                return Drag(x, y, *self._point(match[3], match[4], verb))
+            dx, dy = int(match[3]), int(match[4])
+            if self.coordinate_space == "norm1000":
+                dx = dx * self.image_wh[0] // 1000
+                dy = dy * self.image_wh[1] // 1000
+            if dx == 0 and dy == 0:
+                raise ParseError("bad_scroll_arguments")
+            return Scroll(x, y, dx, dy)
+
+        if verb == "wait":
+            self._need(verb)
+            match = _WAIT.fullmatch(line)
+            if not match or not 1 <= int(match[1]) <= 2000:
+                raise ParseError("bad_wait_arguments")
+            return Wait(int(match[1]))
+
+        if verb == "type":
+            match = _TYPE_EL.fullmatch(line)
+            if match:
+                self._need("type_element")
+                return TypeElement(int(match[1]), self._text(match[2], "type", printable=True))
+            self._need(verb)
+            match = _TYPE.fullmatch(line)
+            if not match:
+                raise ParseError("bad_type_arguments")
+            return Type(self._text(match[1], "type", printable=True))
+
+        if verb == "press":
+            match = _PRESS_EL.fullmatch(line)
+            if match:
+                self._need("press_element")
+                return PressElement(int(match[1]))
+            self._need(verb)
+            match = _PRESS.fullmatch(line)
+            chord = parse_chord(match[1]) if match else None
+            if chord is None:
+                raise ParseError("bad_press_arguments")
+            return Press(chord)
+
+        if verb in ("hold", "release"):
+            self._need(verb)
+            match = _HOLD.fullmatch(line)
+            key = canonical(match[2]) if match else None
+            if key is None:
+                raise ParseError(f"bad_{verb}_arguments")
+            return Hold(key) if verb == "hold" else Release(key)
+
+        if verb == "focus":
+            self._need(verb)
+            match = _FOCUS.fullmatch(line)
+            if not match:
+                raise ParseError("bad_focus_arguments")
+            return Focus(int(match[1]))
+
+        if verb == "open":
+            self._need(verb)
+            match = _OPEN.fullmatch(line)
+            if not match:
+                raise ParseError("bad_open_arguments")
+            return Open(self._text(match[1], "open", printable=True))
+
+        self._need(verb)
+        match = _DONE.fullmatch(line)
+        if not match:
+            raise ParseError("bad_done_arguments")
+        try:
+            text = json.loads(match[1])
+        except ValueError:
+            raise ParseError("bad_done_arguments") from None
+        if not isinstance(text, str):
+            raise ParseError("bad_done_arguments")
+        return Done(text)

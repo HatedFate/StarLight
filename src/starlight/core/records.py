@@ -111,9 +111,76 @@ class Frame:
 
 
 @dataclass(frozen=True, slots=True)
+class Move:
+    x: int
+    y: int
+
+
+@dataclass(frozen=True, slots=True)
 class Click:
     x: int
     y: int
+    button: str = "left"           # left, right or middle
+    count: int = 1                 # 1 to 3; `double X Y` is count 2
+
+
+@dataclass(frozen=True, slots=True)
+class Drag:
+    x: int
+    y: int
+    x2: int
+    y2: int
+
+
+@dataclass(frozen=True, slots=True)
+class Scroll:
+    """dx, dy are model-image pixels; positive is right and down. 120 is one wheel notch."""
+
+    x: int
+    y: int
+    dx: int
+    dy: int
+
+
+@dataclass(frozen=True, slots=True)
+class Type:
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class Press:
+    keys: tuple[str, ...]          # canonical key names; modifiers first, e.g. ("ctrl", "l")
+
+
+@dataclass(frozen=True, slots=True)
+class Hold:
+    key: str
+
+
+@dataclass(frozen=True, slots=True)
+class Release:
+    key: str
+
+
+@dataclass(frozen=True, slots=True)
+class Focus:
+    element_id: int                # `focus #N`: an id from the CURRENT element list
+
+
+@dataclass(frozen=True, slots=True)
+class PressElement:
+    element_id: int                # `press #N`
+
+
+@dataclass(frozen=True, slots=True)
+class TypeElement:
+    element_id: int                # `type #N "text"`
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class Open:
+    target: str                    # must be on the local allowlist
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,12 +193,54 @@ class Done:
     text: str
 
 
-Command = Union[Click, Wait, Done]
+POINTER_COMMANDS = (Move, Click, Drag, Scroll)
+ELEMENT_COMMANDS = (Focus, PressElement, TypeElement)
+Command = Union[Move, Click, Drag, Scroll, Type, Press, Hold, Release, Focus, PressElement,
+                TypeElement, Open, Wait, Done]
 
 
-def render(command: Command) -> str:
+def points_of(command: Command) -> tuple[tuple[int, int], ...]:
+    """The model-image points a pointer command touches, in order."""
+    if isinstance(command, Drag):
+        return ((command.x, command.y), (command.x2, command.y2))
+    if isinstance(command, POINTER_COMMANDS):
+        return ((command.x, command.y),)
+    return ()
+
+
+def render(command: Command, reveal: bool = False) -> str:
+    """The command as its grammar line. Typed text is shown only by length unless reveal
+    is set (the model's own history may show it; logs and notices may not)."""
+    import json
+    if isinstance(command, Move):
+        return f"move {command.x} {command.y}"
     if isinstance(command, Click):
-        return f"click {command.x} {command.y}"
+        if command.count == 2 and command.button == "left":
+            return f"double {command.x} {command.y}"
+        extra = ("" if command.button == "left" else f" {command.button}") + (
+            "" if command.count == 1 else f" x{command.count}")
+        return f"click {command.x} {command.y}{extra}"
+    if isinstance(command, Drag):
+        return f"drag {command.x} {command.y} {command.x2} {command.y2}"
+    if isinstance(command, Scroll):
+        return f"scroll {command.x} {command.y} {command.dx} {command.dy}"
+    if isinstance(command, Type):
+        return f"type {json.dumps(command.text)}" if reveal else f"type <{len(command.text)} chars>"
+    if isinstance(command, Press):
+        return "press " + "+".join(command.keys)
+    if isinstance(command, Hold):
+        return f"hold {command.key}"
+    if isinstance(command, Release):
+        return f"release {command.key}"
+    if isinstance(command, Focus):
+        return f"focus #{command.element_id}"
+    if isinstance(command, PressElement):
+        return f"press #{command.element_id}"
+    if isinstance(command, TypeElement):
+        return (f"type #{command.element_id} "
+                + (json.dumps(command.text) if reveal else f"<{len(command.text)} chars>"))
+    if isinstance(command, Open):
+        return f"open {json.dumps(command.target)}"
     if isinstance(command, Wait):
         return f"wait {command.ms}"
     return "done"
@@ -139,7 +248,10 @@ def render(command: Command) -> str:
 
 @dataclass(frozen=True, slots=True)
 class ExpectedEffect:
-    kind: str                      # "focus", "activate" or "change"
+    # "focus" / "activate" / "change": a click on an input, a button, anything else.
+    # "value": the focused field's value must change. "screen": anything visible changes.
+    # "none": nothing to see (move, hold, release); the first later frame confirms it.
+    kind: str
     element: UIElement | None      # the target as seen in the source frame
 
 

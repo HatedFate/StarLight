@@ -88,10 +88,11 @@ class AdaptedTransport:
         return self.inner.post_stream(path, adapt_payload(payload, self.provider), request_id)
 
 
-def make_transport(name: str, *, key_env: str | None = None,
-                   key_file: str | None = None) -> tuple[Transport, Provider]:
+def make_transport(name: str, *, key_env: str | None = None, key_file: str | None = None,
+                   api_key: str | None = None) -> tuple[Transport, Provider]:
+    """api_key, if given, is used as is (the app's key field); it is held in memory only."""
     provider = get_provider(name)
-    key = resolve_key(provider, key_env=key_env, key_file=key_file)
+    key = api_key or resolve_key(provider, key_env=key_env, key_file=key_file)
     if provider.name == "claude":
         from .claude import AnthropicTransport
         return AnthropicTransport(api_key=key, min_max_tokens=provider.min_max_tokens), provider

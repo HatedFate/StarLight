@@ -7,12 +7,13 @@ build a backlog.
 from __future__ import annotations
 
 import asyncio
+import time
 from collections import deque
 from typing import Callable
 
 from .capture.capturer import CaptureWorker
-from .clock import Clock, SystemClock
-from .config import Config
+from .core.clock import Clock, SystemClock
+from .core.config import Config
 from .brain.context import ContextBuilder
 from .brain.controller import Controller
 from .act.desktop import Desktop
@@ -21,9 +22,9 @@ from .brain.events import (CancelRequest, Close, Correction, DeltaEvent, Dispatc
                      StartRequest, Stop, StreamFailed, TimerEvent)
 from .safety.gate import Gate
 from .capture.memory import FrameMemory
-from .metrics import EventLog, Metrics
+from .core.metrics import EventLog, Metrics
 from .providers.model import ModelClient, Transport
-from .records import Mode
+from .core.records import Mode
 
 
 class Runtime:
@@ -52,6 +53,7 @@ class Runtime:
         self._changed = asyncio.Event()
         self._embed_wake = asyncio.Event()
         self._timers: dict[tuple[str, str], asyncio.Task] = {}
+        self._watch_from = time.monotonic()
 
     # ---- input --------------------------------------------------------
     def post(self, event) -> None:
@@ -67,19 +69,53 @@ class Runtime:
         self._wake.set()
 
     def instruct(self, text: str, use_history: bool = False) -> None:
+        self._user_spoke()
         self.post(Instruction(text, use_history))
 
     def correct(self, text: str) -> None:
+        self._user_spoke()
         self.post(Correction(text))
+
+    def approve(self) -> None:
+        """Approve the one action that paused the session with needs_approval, and resume."""
+        self._user_spoke()
+        self.gate.approve_next()
+        self.post(Resume())
+
+    def _user_spoke(self) -> None:
+        # Typing an instruction is user input too; it must not count as a takeover.
+        self._watch_from = time.monotonic()
+
+    def _check_takeover(self) -> None:
+        """Pause when the user touched the mouse or keyboard after our own last input."""
+        if not self.cfg.detect_takeover or self.cfg.dry_run:
+            return
+        if self.controller.mode in (Mode.IDLE, Mode.PAUSED, Mode.CLOSED):
+            return
+        idle = getattr(self.desktop, "user_idle_s", lambda: None)()
+        if idle is None:
+            return
+        last_user = time.monotonic() - idle
+        ours = max(self._watch_from, getattr(self.desktop, "last_input_s", 0.0))
+        if last_user > ours + self.cfg.takeover_grace_s:
+            self.metrics.count("takeovers")
+            self.stop("takeover")
 
     def stop(self, reason: str = "stop") -> None:
         self.post(Stop(reason, self.clock.now()))
 
     def resume(self) -> None:
+        self._user_spoke()
         self.post(Resume())
 
     def close(self) -> None:
         self.post(Close())
+
+    @property
+    def settled(self) -> bool:
+        """No task is in flight: the session is idle or paused and nothing is queued."""
+        return (self.controller.mode in (Mode.IDLE, Mode.PAUSED, Mode.CLOSED)
+                and not self._normal and not self._urgent)
 
     async def wait_until(self, predicate: Callable[[], bool], timeout_s: float = 10.0) -> bool:
         """Wait until predicate() holds after some event. False on timeout."""
@@ -143,6 +179,7 @@ class Runtime:
                 self.log.add(self.clock.now(), effect.kind, effect.ids)
                 if self.on_notify is not None:
                     self.on_notify(effect)
+        self.capture.active = self.controller.mode not in (Mode.IDLE, Mode.PAUSED, Mode.CLOSED)
         self._changed.set()
 
     # ---- timers -------------------------------------------------------
@@ -166,6 +203,7 @@ class Runtime:
         async for frame in self.capture.frames():
             self.memory.put(frame)
             self.metrics.count("frames")
+            self._check_takeover()
             self._embed_wake.set()
             self.post(FrameEvent(frame))
 

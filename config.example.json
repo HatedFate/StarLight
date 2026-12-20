@@ -12,5 +12,13 @@
   "max_tokens": 96,
   "context_window": 8192,
   "enabled_commands": ["click", "wait", "done"],
+  "coordinate_space": "pixel",
+  "model_max_edge": 1280,
+  "capture_idle_hz": 2.0,
+  "settle_max_ms": 0.0,
+  "image_format": "auto",
+  "open_allowlist": [],
+  "confirm_keys": [],
+  "detect_takeover": true,
   "log_path": null
 }

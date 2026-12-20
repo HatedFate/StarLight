@@ -7,17 +7,23 @@ name = "starlight"
 version = "0.1.0"
 description = "Desktop agent harness that executes one validated command per model request, served by vLLM or SGLang."
 requires-python = ">=3.11"
-# Serving needs vLLM and/or SGLang. vLLM is required wherever it can be installed
-# (Linux); SGLang is the alternative. Neither is published for native Windows, where
-# StarLight serves through --host (a Linux machine), --endpoint or --provider.
-dependencies = ["vllm; sys_platform == 'linux'"]
+# No required dependencies: the agent, the app and the simulator run on the standard
+# library on macOS, Windows and Linux. Serving a model on this machine is an extra,
+# because vLLM and SGLang exist only for Linux with a GPU and are several gigabytes.
+dependencies = []
 
 [project.optional-dependencies]
-sglang = ["sglang[all]"]
+vllm = ["vllm; sys_platform == 'linux'"]
+sglang = ["sglang[all]; sys_platform == 'linux'"]
 claude = ["anthropic>=1.0"]
+fast = ["pillow"]
+bundle = ["pyinstaller>=6.6"]
 
 [project.scripts]
-starlight = "starlight.__main__:main"
+starlight = "starlight.cli:main"
+
+[project.gui-scripts]
+starlight-app = "starlight.app.__main__:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

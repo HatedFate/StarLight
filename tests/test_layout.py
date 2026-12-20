@@ -1,0 +1,72 @@
+"""The package layout is a contract: lower layers never import higher ones.
+
+    core                    records, config, grammar, clock, metrics; no I/O
+    capture, act, providers what the screen shows, what the OS can do, what the model says
+    safety                  the gate
+    brain                   the session controller and prompt builder
+    runtime, check, sim     one running session
+    options, bootstrap, notices, serve   choosing and starting what a session needs
+    cli, app                the two front ends
+
+If this test fails, move the code, not the rule.
+"""
+import ast
+import unittest
+from pathlib import Path
+
+SRC = Path(__file__).resolve().parent.parent / "src"
+RANK = {"core": 0, "capture": 1, "act": 1, "providers": 1, "safety": 2, "brain": 3,
+        "runtime": 4, "check": 4, "sim": 4, "serve": 5, "options": 5, "bootstrap": 5,
+        "notices": 5, "cli": 6, "app": 6, "__main__": 7, "__init__": 7}
+
+
+def imports(path: Path, package: str):
+    """Absolute dotted names this module imports from inside `package`."""
+    parts = list(path.relative_to(SRC).with_suffix("").parts)
+    here = parts[:-1]
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.ImportFrom):
+            if node.level:
+                base = here[:len(here) - (node.level - 1)]
+                name = ".".join(base + ([node.module] if node.module else []))
+            else:
+                name = node.module or ""
+            yield name
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                yield alias.name
+
+
+class LayoutTests(unittest.TestCase):
+    def test_layers_only_import_downwards(self):
+        problems = []
+        for path in sorted((SRC / "starlight").rglob("*.py")):
+            top = path.relative_to(SRC / "starlight").parts[0].removesuffix(".py")
+            self.assertIn(top, RANK, f"{path}: give this module a layer in RANK")
+            for name in imports(path, "starlight"):
+                parts = name.split(".")
+                if parts[0] != "starlight" or len(parts) < 2:
+                    continue
+                target = parts[1]
+                if RANK.get(target, 0) > RANK[top]:
+                    problems.append(f"{path.relative_to(SRC)} imports {name}")
+        self.assertEqual(problems, [])
+
+    def test_core_stands_alone(self):
+        for path in sorted((SRC / "starlight" / "core").rglob("*.py")):
+            for name in imports(path, "starlight"):
+                if name.startswith("starlight."):
+                    self.assertTrue(name.startswith("starlight.core"), f"{path.name}: {name}")
+
+    def test_only_the_adapters_and_the_app_touch_os_or_gui_libraries(self):
+        allowed = {"act/adapters", "app", "serve"}          # serve starts processes, no GUI
+        for path in sorted((SRC / "starlight").rglob("*.py")):
+            rel = path.relative_to(SRC / "starlight").as_posix()
+            if any(rel.startswith(prefix) for prefix in allowed):
+                continue
+            used = {name.split(".")[0] for name in imports(path, "starlight")}
+            self.assertFalse(used & {"ctypes", "tkinter"}, f"{rel} imports {used & {'ctypes', 'tkinter'}}")
+
+
+if __name__ == "__main__":
+    unittest.main()

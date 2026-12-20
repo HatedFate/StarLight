@@ -8,8 +8,8 @@ from __future__ import annotations
 from collections import deque
 
 from starlight.capture.capturer import CaptureWorker
-from starlight.clock import FakeClock
-from starlight.config import Config
+from starlight.core.clock import FakeClock
+from starlight.core.config import Config
 from starlight.brain.context import ContextBuilder
 from starlight.brain.controller import Controller
 from starlight.brain.events import (CancelRequest, DeltaEvent, Dispatch, FrameEvent, Notify,
@@ -17,8 +17,8 @@ from starlight.brain.events import (CancelRequest, DeltaEvent, Dispatch, FrameEv
                                   TimerEvent)
 from starlight.safety.gate import Gate
 from starlight.capture.memory import FrameMemory, HashingEmbedder
-from starlight.metrics import Metrics
-from starlight.records import Delta
+from starlight.core.metrics import Metrics
+from starlight.core.records import Delta
 from starlight.sim import SimulatedDesktop
 
 

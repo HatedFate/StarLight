@@ -1,16 +1,15 @@
-"""Fake adapters: a simulated desktop and scripted model policies.
+"""A simulated desktop: an input field, a movable button and a modal dialog.
 
-The desktop has an input field, a movable button and a modal dialog. It
-records every input it receives in `events`, so tests can count OS inputs.
+It records every input it receives in `events`, so tests can count OS inputs.
 """
 from __future__ import annotations
 
 import json
-import re
 from dataclasses import dataclass
 
-from .clock import Clock
-from .records import Click, Command, Frame, Geometry, Image, Observation, UIElement
+from ..core.clock import Clock
+from ..core.records import (Click, Command, Drag, Focus, Frame, Geometry, Hold, Image, Move, Observation,
+                      Open, Press, PressElement, Release, Scroll, Type, TypeElement, UIElement)
 
 _BACKGROUND, _INPUT, _INPUT_FOCUSED, _BUTTON, _EXTRA, _DIALOG, _OK = 32, 200, 250, 140, 170, 90, 230
 _DIALOG_BOX = (170, 110, 300, 140)
@@ -24,6 +23,7 @@ class SimElement:
     bbox: tuple[int, int, int, int]
     clicks: int = 0
     visible: bool = True
+    value: str = ""
 
 
 class SimulatedDesktop:
@@ -43,6 +43,11 @@ class SimulatedDesktop:
         self.modal_open = False
         self.window_id = "sim:main"
         self.events: list[dict] = []
+        self.pointer = (0, 0)             # model-image pixel
+        self.scroll_y = 0                 # model-image pixels scrolled; shifts a marker band
+        self.held: list[str] = []
+        self.opened: list[str] = []
+        self.submitted: list[str] = []    # field values submitted with Enter
         self.lose_next_ack = False        # input is applied but send() reports no acknowledgment
         self.fail_next_send = False       # send() raises before applying anything
         self._image: Image | None = None
@@ -59,7 +64,8 @@ class SimulatedDesktop:
     def _ui_map(self) -> tuple[tuple[UIElement, ...], int | None]:
         elements, focus_id = [], None
         for index, el in enumerate(self._scene(), start=1):
-            state = f"clicks={el.clicks}" if el.role == "button" else ""
+            state = f"clicks={el.clicks}" if el.role == "button" else (
+                f"value={json.dumps(el.value)}" if el.role == "input" else "")
             elements.append(UIElement(index, el.role, el.label, tuple(el.bbox), state))
             if el is self.focus:
                 focus_id = index
@@ -69,8 +75,9 @@ class SimulatedDesktop:
         return tuple(elements), focus_id
 
     def _render(self) -> Image:
-        key = (tuple((e.role, e.label, tuple(e.bbox), e.clicks) for e in self._scene()),
-               id(self.focus) if self.focus else None, self.modal_open)
+        key = (tuple((e.role, e.label, tuple(e.bbox), e.clicks, e.value) for e in self._scene()),
+               id(self.focus) if self.focus else None, self.modal_open, self.scroll_y,
+               len(self.opened), len(self.submitted))
         if key == self._image_key:
             return self._image
         width, height = self.geometry.model_wh
@@ -85,9 +92,13 @@ class SimulatedDesktop:
             for yy in range(max(0, y), min(height, y + h)):
                 buf[yy * width + x0:yy * width + x1] = row
 
+        fill((0, 300 + (self.scroll_y // 10) % 40, width, 12), 60)      # moves when scrolled
+        fill((0, 0, 80 * min(8, len(self.opened) + len(self.submitted)), 16), 110)   # "tabs"
         for el in self._scene():
             if el.role == "input":
                 fill(el.bbox, _INPUT_FOCUSED if el is self.focus else _INPUT)
+                x, y, w, h = el.bbox                # typed text shows as a dark bar
+                fill((x + 4, y + h // 2 - 3, min(w - 8, 6 * len(el.value)), 6), 20)
             elif el.role == "button":
                 fill(el.bbox, _BUTTON - 20 * (el.clicks % 3))
             else:
@@ -109,23 +120,74 @@ class SimulatedDesktop:
         return Observation(None, self.window_id, self.geometry, ui_map, focus_id,
                            "sim:modal" if self.modal_open else None)
 
-    def send(self, command: Command, os_xy: tuple[int, int]) -> bool:
-        self.events.append({"type": "click", "os_xy": tuple(os_xy), "t_ns": self.clock.now()})
+    def _model_xy(self, os_xy) -> tuple[int, int]:
+        g = self.geometry
+        return (int((os_xy[0] - g.origin_xy[0]) * g.pixels_per_os_unit_xy[0] * g.resize_xy[0]),
+                int((os_xy[1] - g.origin_xy[1]) * g.pixels_per_os_unit_xy[1] * g.resize_xy[1]))
+
+    def send(self, command: Command, points) -> bool:
+        kind = {Click: "click", Focus: "click", PressElement: "click", TypeElement: "click",
+                Move: "move", Drag: "drag", Scroll: "scroll", Type: "type", Press: "press",
+                Hold: "hold", Release: "release", Open: "open"}[type(command)]
+        event = {"type": kind, "t_ns": self.clock.now()}
+        if points:
+            event["os_xy"] = tuple(points[0])
+        self.events.append(event)
         if self.fail_next_send:
             self.fail_next_send = False
             raise OSError("input injection failed")
+        if points:
+            self.pointer = self._model_xy(points[0])
         if isinstance(command, Click):
-            g = self.geometry
-            mx = int((os_xy[0] - g.origin_xy[0]) * g.pixels_per_os_unit_xy[0] * g.resize_xy[0])
-            my = int((os_xy[1] - g.origin_xy[1]) * g.pixels_per_os_unit_xy[1] * g.resize_xy[1])
-            self._click(mx, my)
+            event.update(button=command.button, count=command.count)
+            if command.button == "left":
+                for _ in range(command.count):
+                    self._click(*self.pointer)
+        elif isinstance(command, (Focus, PressElement, TypeElement)):
+            self._click(*self.pointer)
+            if isinstance(command, TypeElement):
+                self._type(command.text)
+        elif isinstance(command, Drag):
+            end = self._model_xy(points[1])
+            event["to_os_xy"] = tuple(points[1])
+            bx, by, bw, bh = self.button.bbox
+            if bx <= self.pointer[0] < bx + bw and by <= self.pointer[1] < by + bh:
+                self.move_button(end[0] - self.pointer[0], end[1] - self.pointer[1])
+            self.pointer = end
+        elif isinstance(command, Scroll):
+            event.update(dx=command.dx, dy=command.dy)
+            self.scroll_y = max(0, self.scroll_y + command.dy)     # cannot scroll above the top
+        elif isinstance(command, Type):
+            self._type(command.text)
+        elif isinstance(command, Press):
+            event["keys"] = command.keys
+            if command.keys == ("enter",) and self.focus is not None and not self.modal_open:
+                self.submitted.append(self.focus.value)
+            elif command.keys == ("esc",):
+                self.modal_open = False
+        elif isinstance(command, Hold):
+            event["key"] = command.key
+            self.held.append(command.key)
+        elif isinstance(command, Release):
+            event["key"] = command.key
+            if command.key in self.held:
+                self.held.remove(command.key)
+        elif isinstance(command, Open):
+            event["target"] = command.target
+            self.opened.append(command.target)
         if self.lose_next_ack:
             self.lose_next_ack = False
             return False
         return True
 
+    def _type(self, text: str) -> None:
+        if self.focus is not None and not self.modal_open:
+            self.focus.value += text
+
     def release_all(self) -> None:
-        self.events.append({"type": "release_all", "t_ns": self.clock.now()})
+        self.events.append({"type": "release_all", "t_ns": self.clock.now(),
+                            "released": tuple(self.held)})
+        self.held.clear()
 
     def _click(self, x: int, y: int) -> None:
         def inside(bbox) -> bool:
@@ -147,79 +209,6 @@ class SimulatedDesktop:
     def clicks(self) -> list[dict]:
         return [e for e in self.events if e["type"] == "click"]
 
-
-# ---- model policies ------------------------------------------------------
-class ScriptedPolicy:
-    """Returns prepared replies in order, then repeats the last one."""
-
-    def __init__(self, replies: list[str]) -> None:
-        self.replies = list(replies)
-        self.calls = 0
-
-    def __call__(self, ctx) -> str:
-        reply = self.replies[min(self.calls, len(self.replies) - 1)]
-        self.calls += 1
-        return reply
-
-
-_ELEMENT = re.compile(r'^#(\d+) (\S+) ("(?:[^"\\]|\\.)*") (\d+) (\d+) (\d+) (\d+)( focused)?$',
-                      re.MULTILINE)
-_INSTRUCTION = re.compile(r"^(?:TASK|CORRECTION): (.*)$", re.MULTILINE)
-
-
-class OraclePolicy:
-    """A rule-based stand-in for a vision model.
-
-    It reads the task and the CURRENT element list from the prompt text and
-    answers "Focus <label>" and "Click <label>" tasks. It never looks at pixels.
-    """
-
-    def __call__(self, ctx) -> str:
-        before, _, current = ctx.text.rpartition("\nCURRENT ")
-        instructions = list(_INSTRUCTION.finditer(before))
-        if not instructions:
-            return "wait 250\n"
-        instruction = instructions[-1]
-        after_instruction = before[instruction.end():]
-        elements = [(role, json.loads(label), int(x), int(y), int(w), int(h), bool(focused))
-                    for _, role, label, x, y, w, h, focused in _ELEMENT.findall(current)]
-
-        if any(role == "dialog" for role, *_ in elements):
-            for role, label, x, y, w, h, _ in elements:
-                if role == "button" and label == "OK":
-                    return f"click {x + w // 2} {y + h // 2}\n"
-            return "wait 250\n"
-
-        match = re.match(r"\s*(focus|click)\s+(.+?)[.!]?\s*$", instruction[1], re.IGNORECASE)
-        if not match:
-            return "wait 250\n"
-        verb, wanted = match[1].lower(), match[2].strip().lower()
-        target = next((e for e in elements if e[1].lower() == wanted), None)
-        if target is None:
-            return "wait 250\n"
-        _, label, x, y, w, h, focused = target
-        click = f"click {x + w // 2} {y + h // 2}"
-        if verb == "focus":
-            return f'done {json.dumps(label + " focused")}\n' if focused else click + "\n"
-        if f"ACTION: {click} -> confirmed" in after_instruction:
-            return f'done {json.dumps(label + " clicked")}\n'
-        return click + "\n"
-
-
-def focus_completion_check(frame: Frame, goal: str) -> bool:
-    """Completion evidence for "Focus <label>" goals; other goals are accepted as stated."""
-    match = re.match(r"\s*focus\s+(.+?)[.!]?\s*$", goal or "", re.IGNORECASE)
-    if not match:
-        return True
-    focused = frame.focused()
-    return focused is not None and focused.label.lower() == match[1].strip().lower()
-
-
-def make_local_transport(policy, model_name: str = "local-sim-vlm", engine_config=None):
-    """Build the local engine and an in-process transport to it. Returns (transport, engine)."""
-    from starlight_engine import AsyncLLM, EngineConfig, OpenAIServing
-
-    from .providers.model import InProcessTransport
-
-    engine = AsyncLLM(engine_config or EngineConfig(), policy)
-    return InProcessTransport(OpenAIServing(engine, model_name)), engine
+    def inputs(self) -> list[dict]:
+        """Every OS input except the release of held controls."""
+        return [e for e in self.events if e["type"] != "release_all"]

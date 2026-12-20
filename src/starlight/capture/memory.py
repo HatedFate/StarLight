@@ -7,9 +7,9 @@ import zlib
 from dataclasses import dataclass
 from typing import Protocol
 
-from ..config import Config
-from .imaging import diff
-from ..records import Frame
+from ..core.config import Config
+from .imaging import diff, distinct
+from ..core.records import Frame
 
 
 class Embedder(Protocol):
@@ -74,7 +74,7 @@ class FrameMemory:
             change = diff(previous.thumbnail, last.thumbnail)
             transition = ((previous.focus_id, previous.modal_id, previous.window_id)
                           != (last.focus_id, last.modal_id, last.window_id))
-        if not transition and change < self.cfg.distinct_threshold:
+        if not transition and not distinct(previous.thumbnail, last.thumbnail, self.cfg):
             return
         self._ring.append(_Entry(previous, change, transition))
         self._bytes += previous.nbytes
@@ -117,22 +117,24 @@ class FrameMemory:
 
     # ---- retrieval ----------------------------------------------------
     def search(self, query: str, k: int, now_ns: int) -> list[Frame]:
-        """Up to k relevant past frames, oldest first. Empty if embeddings are unavailable."""
-        if self.embedder is None or k < 1 or self.latest is None:
-            return []
+        """Up to k relevant past frames, oldest first. Without embeddings the result is
+        empty, unless retrieval_without_embeddings ranks by recency and change alone."""
         cfg = self.cfg
-        query_vec = self.embedder.embed_text(query)
+        fallback = cfg.retrieval_without_embeddings
+        if (self.embedder is None and not fallback) or k < 1 or self.latest is None:
+            return []
+        query_vec = self.embedder.embed_text(query) if self.embedder is not None else ()
         scored = []
         for entry in self._ring:
             frame = entry.frame
-            if entry.embedding is None or frame.id == self.latest.id:
+            if frame.id == self.latest.id or (entry.embedding is None and not fallback):
                 continue
             same_state = ((frame.focus_id, frame.modal_id, frame.window_id)
                           == (self.latest.focus_id, self.latest.modal_id, self.latest.window_id))
-            if same_state and diff(frame.thumbnail, self.latest.thumbnail) < cfg.distinct_threshold:
+            if same_state and not distinct(frame.thumbnail, self.latest.thumbnail, cfg):
                 continue                        # near duplicate of the current screen
-            cosine = sum(a * b for a, b in zip(query_vec, entry.embedding))
-            similarity = (1 + cosine) / 2
+            cosine = sum(a * b for a, b in zip(query_vec, entry.embedding or ()))
+            similarity = (1 + cosine) / 2             # 0.5 (neutral) when there is no embedding
             age_s = max(0, now_ns - frame.capture_start_ns) / 1e9
             recency = math.exp(-age_s / cfg.recency_tau_s)
             score = (cfg.weight_similarity * similarity + cfg.weight_recency * recency
