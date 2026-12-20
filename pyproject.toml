@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "starlight"
+version = "0.1.0"
+description = "Desktop agent harness that executes one validated command per model request, served by vLLM or SGLang."
+requires-python = ">=3.11"
+# Serving needs vLLM and/or SGLang. vLLM is required wherever it can be installed
+# (Linux); SGLang is the alternative. Neither is published for native Windows, where
+# StarLight serves through --host (a Linux machine), --endpoint or --provider.
+dependencies = ["vllm; sys_platform == 'linux'"]
+
+[project.optional-dependencies]
+sglang = ["sglang[all]"]
+claude = ["anthropic>=1.0"]
+
+[project.scripts]
+starlight = "starlight.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
