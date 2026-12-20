@@ -231,7 +231,7 @@ class Controller:
                                               if self.cfg.reply_format == "json" else
                                               "Reply with exactly one command line in the "
                                               "listed form, for example: click 320 180")))
-            return self._inference_failed(f"parse_{error}")
+            return self._inference_failed(f"parse_{error}", wrote)
         if command is None:
             return []
         request, frame = self.active, self.active_frame
@@ -289,14 +289,17 @@ class Controller:
             return self._inference_failed(f"stream_{ev.reason}")
         return []
 
-    def _inference_failed(self, reason: str) -> list:
-        """No action was sent, so one retry with a fresh snapshot is safe."""
+    def _inference_failed(self, reason: str, wrote: str = "") -> list:
+        """No action was sent, so one retry with a fresh snapshot is safe. `wrote` is the
+        model's rejected text, shown to the user (never written to the event log)."""
         effects = self._drop_active()
         if self.metrics is not None:
             self.metrics.count("inference_failures")
         if self.retries_used < self.cfg.max_inference_retries:
             self.retries_used += 1
-            return effects + [Notify("retry", {"reason": reason})] + self._enter_ready()
+            return effects + [Notify("retry", {"reason": reason},
+                                     f"model wrote: {wrote}" if wrote else "")] \
+                + self._enter_ready()
         return self._pause(f"inference_failed:{reason}", effects)
 
     # ---- gate results -------------------------------------------------

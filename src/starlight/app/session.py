@@ -23,9 +23,8 @@ from ..notices import format_notice, pause_hint
 from ..options import Options
 from ..core.records import Mode
 
-SOURCES = ("simulator", "server", "endpoint", "provider", "launch")
-SOURCE_LABELS = {"simulator": "Simulator (offline demo)",
-                 "server": "StarLight server (stateful)", "endpoint": "Model server that is running",
+SOURCES = ("server", "endpoint", "provider", "launch")
+SOURCE_LABELS = {"server": "StarLight server (stateful)", "endpoint": "Model server that is running",
                  "provider": "Hosted API", "launch": "Launch vLLM / SGLang"}
 
 
@@ -44,7 +43,7 @@ class Settings:
     """What the window's fields hold. The API key is deliberately not here: it is typed
     per run, kept in memory and never written to disk."""
 
-    source: str = "simulator"
+    source: str = "server"
     endpoint: str = "http://127.0.0.1:8000"
     server: str = "ws://127.0.0.1:8700"
     model: str = ""
@@ -70,7 +69,7 @@ class Settings:
         settings = cls(**{k: v for k, v in data.items() if k in known})
         settings.execute = False                     # never start armed
         if settings.source not in SOURCES:
-            settings.source = "simulator"
+            settings.source = "server"
         return settings
 
     def save(self, path: Path | None = None) -> None:
@@ -119,10 +118,15 @@ class Settings:
 
 
 class Session:
-    def __init__(self, emit: Callable[[str, str], None]) -> None:
+    def __init__(self, emit: Callable[[str, str], None], backend=None) -> None:
         """emit(kind, text) is called from the session thread. Kinds: log, mode, running
-        ("1" or "0"), check, error."""
+        ("1" or "0"), check, error.
+
+        `backend`, if given, replaces how a session's parts are obtained: an async
+        function (settings, api_key, check) returning (config, transport, stop, desktop,
+        extras). The tests use it to run a session without a model server."""
         self._emit = emit
+        self._backend = backend
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(target=self._loop.run_forever, name="starlight-session",
                                         daemon=True)
@@ -192,10 +196,8 @@ class Session:
         async def nothing() -> None:
             return None
 
-        if settings.source == "simulator":
-            from ..sim import simulated_session
-            config, desktop, transport, model, extras = simulated_session()
-            return config, transport, model.shutdown, None if check else desktop, extras
+        if self._backend is not None:
+            return await self._backend(settings, api_key, check)
         options = settings.to_options(api_key, check=check)
         if options.provider:
             from ..providers.hosted import get_provider
@@ -219,7 +221,7 @@ class Session:
         self.busy = True
         stop = None
         try:
-            if settings.source == "server":
+            if settings.source == "server" and self._backend is None:
                 self._emit("check", await self._check_server(settings, api_key))
                 return
             config, transport, stop, _, _ = await self._connect(settings, api_key, check=True)
@@ -234,15 +236,14 @@ class Session:
 
     async def _check_server(self, settings: Settings, token) -> str:
         """Can a session be opened on the StarLight server? Opens one and closes it."""
+        from ..client.remote import open_session
         from ..core.clock import SystemClock
-        from ..sim import SimulatedDesktop
-        options = settings.to_options(token, check=True)
-        probe = remote_session(Config(), SimulatedDesktop(SystemClock()), options)
         try:
-            await probe.connect()
+            ws, _, _ = await open_session(settings.server.strip(), token or None, Config(),
+                                          SystemClock().now())
         except RuntimeError as error:
             return f"reached:     no\ndetail:      {error}"
-        await probe._ws.close()
+        await ws.close()
         return "reached:     yes\nauthorized:  yes\nsession:     the server accepted a session"
 
     async def _run(self, settings: Settings, api_key) -> None:
@@ -272,9 +273,7 @@ class Session:
                 self._runtime = runtime = Runtime(config, desktop, transport, on_notify=show,
                                                   **extras)
             runner = asyncio.create_task(runtime.run())
-            self._say("simulator: input goes to a simulated desktop, not this computer"
-                      if settings.source == "simulator" else
-                      "dry run: proposals only, no input is sent" if config.dry_run
+            self._say("dry run: proposals only, no input is sent" if config.dry_run
                       else "LIVE: input is sent to this computer")
             self._say(f"commands: {', '.join(config.enabled_commands)}")
             self._emit("running", "1")

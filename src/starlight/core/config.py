@@ -53,8 +53,8 @@ class Config:
     takeover_grace_s: float = 0.35         # ignore input this soon after our own
 
     # model request
-    model: str = "local-sim-vlm"
-    max_tokens: int = 96
+    model: str = "model"                   # the name the model server serves; set per run
+    max_tokens: int = 256                  # room for a spoken reply, not just a command
     context_window: int = 8192
     image_patch_px: int = 28               # image token estimate: one token per patch
     message_overhead_tokens: int = 32

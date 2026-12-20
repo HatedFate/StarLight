@@ -38,6 +38,33 @@ HEARTBEAT_S = 2.0              # an unchanged screen is still sent this often du
 MIN_INTERVAL_S = 0.25          # at most four unsolicited frames a second
 
 
+async def open_session(url: str, token: str | None, config: Config, clock_ns: int):
+    """Connect and say hello. Returns (connection, session id, settle ms). Raises
+    RuntimeError with the server's reason if it refuses or cannot be reached."""
+    websockets = require_websockets()
+    try:
+        ws = await websockets.asyncio.client.connect(
+            url, max_size=MAX_MESSAGE_BYTES, open_timeout=10,
+            compression=None)      # frames are already compressed images
+    except (OSError, asyncio.TimeoutError, websockets.exceptions.WebSocketException) as error:
+        raise RuntimeError(f"cannot reach the StarLight server at {url}: "
+                           f"{error or type(error).__name__}") from None
+    await ws.send(encode(
+        "hello", version=PROTOCOL_VERSION, token=token, clock_ns=clock_ns,
+        enabled_commands=list(config.enabled_commands),
+        open_allowlist=list(config.open_allowlist), dry_run=config.dry_run))
+    try:
+        reply = decode(await asyncio.wait_for(ws.recv(), 10))
+    except Exception:
+        raise RuntimeError("the StarLight server did not answer") from None
+    if reply["type"] != "welcome":
+        await ws.close()
+        raise RuntimeError(f"the StarLight server refused the session: {reply['reason']}"
+                           if reply["type"] == "bye" else
+                           "unexpected reply from the StarLight server")
+    return ws, reply["session_id"], reply["settle_ms"]
+
+
 class RemoteSession:
     def __init__(self, config: Config, desktop: Desktop, url: str, *, token: str | None = None,
                  clock: Clock | None = None, permission=None,
@@ -76,30 +103,9 @@ class RemoteSession:
     async def connect(self) -> None:
         """Open the connection and agree on a session. Raises RuntimeError with the
         server's reason if it refuses."""
-        websockets = require_websockets()
-        try:
-            self._ws = await websockets.asyncio.client.connect(
-                self.url, max_size=MAX_MESSAGE_BYTES, open_timeout=10,
-                compression=None)  # frames are already compressed images
-        except (OSError, asyncio.TimeoutError, websockets.exceptions.WebSocketException) as error:
-            raise RuntimeError(f"cannot reach the StarLight server at {self.url}: "
-                               f"{error or type(error).__name__}") from None
-        await self._ws.send(encode(
-            "hello", version=PROTOCOL_VERSION, token=self.token, clock_ns=self.clock.now(),
-            enabled_commands=list(self.cfg.enabled_commands),
-            open_allowlist=list(self.cfg.open_allowlist), dry_run=self.cfg.dry_run))
-        try:
-            reply = decode(await asyncio.wait_for(self._ws.recv(), 10))
-        except Exception:
-            raise RuntimeError("the StarLight server did not answer") from None
-        if reply["type"] == "bye":
-            await self._ws.close()
-            raise RuntimeError(f"the StarLight server refused the session: {reply['reason']}")
-        if reply["type"] != "welcome":
-            await self._ws.close()
-            raise RuntimeError("unexpected reply from the StarLight server")
-        self.session_id = reply["session_id"]
-        self._settle_ns = int(reply["settle_ms"] * 1e6)
+        self._ws, self.session_id, settle_ms = await open_session(
+            self.url, self.token, self.cfg, self.clock.now())
+        self._settle_ns = int(settle_ms * 1e6)
 
     def _send(self, kind: str, /, **fields) -> None:
         self._outbox.put_nowait(encode(kind, **fields))

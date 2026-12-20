@@ -16,7 +16,7 @@ from starlight.providers.model import ModelClient, StreamError, error_detail, to
 from starlight.core.records import Image, Mode
 from starlight.runtime import Runtime
 from starlight.serve.launcher import Server
-from starlight.sim import HttpServer, ScriptedModel, SimElement, SimulatedDesktop
+from .sim import HttpServer, ScriptedModel, SimElement, SimulatedDesktop
 
 from .helpers import Rig
 from .test_http import make_request

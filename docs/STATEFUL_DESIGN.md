@@ -25,8 +25,7 @@ starlight --desktop auto --server ws://127.0.0.1:8700 --token-env STARLIGHT_TOKE
 ```
 
 In the app, choose **StarLight server (stateful)**, enter the address, and put the
-token in **Server token**. `starlight-server --simulate` runs with a scripted model,
-to try the connection without a GPU.
+token in **Server token**.
 
 ## 1. What changes
 

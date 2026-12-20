@@ -113,8 +113,6 @@ starlight-server --endpoint http://127.0.0.1:8000 --model qwen-vl \
   unless a token is set.
 - The model's settings live here, not on the PC: `--coordinates`,
   `--context-window` (the model's limit), `--reasoning-effort`.
-- `--simulate` uses a scripted model instead of vLLM, to try the connection
-  without a GPU.
 - One session at a time; a second client is told the server is busy.
 
 ### On your PC

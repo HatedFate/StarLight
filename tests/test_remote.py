@@ -13,8 +13,9 @@ from starlight.core.config import Config
 from starlight.core.records import Click, Mode, ReceiptStatus
 from starlight.protocol import (PROTOCOL_VERSION, ProtocolError, decode, encode,
                                 frame_from_wire, frame_to_wire)
-from starlight.providers.model import InProcessTransport, to_messages
-from starlight.sim import (OraclePolicy, ScriptedModel, ScriptedPolicy, SimulatedDesktop,
+from starlight.providers.model import to_messages
+from .sim import InProcessTransport
+from .sim import (OraclePolicy, ScriptedModel, ScriptedPolicy, SimulatedDesktop,
                            focus_completion_check)
 
 from .helpers import Rig
@@ -84,7 +85,7 @@ class ConversationTests(unittest.TestCase):
         self.assertIn("TASK: tidy up", text)
         self.assertIn("ACTION: click 0 0 -> confirmed", text)   # nothing done is forgotten
         with self.assertRaises(ContextOverflow):
-            Conversation(Config(conversation=True, context_window=200), "s").add_user(
+            Conversation(Config(conversation=True, context_window=300), "s").add_user(
                 ["TASK: x"], frame, goal="x", timeline=[])
 
 

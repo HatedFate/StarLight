@@ -4,7 +4,7 @@ import unittest
 from starlight.brain.events import (Close, Correction, DeltaEvent, FrameEvent, Instruction,
                                   ReceiptEvent, Resume, Stop, StreamFailed)
 from starlight.core.records import Delta, Mode, ReceiptStatus
-from starlight.sim import focus_completion_check
+from .sim import focus_completion_check
 from tests.helpers import Rig
 
 
@@ -478,6 +478,50 @@ class StructuredReplyTests(unittest.TestCase):
         started(rig)
         rig.say('{"command": "click 320 180"}\n')
         self.assertEqual(rig.clicks(), [])
+
+
+class CutOffReplyTests(unittest.TestCase):
+    def test_talk_cut_off_by_the_output_limit_is_still_shown(self):
+        rig = Rig()
+        started(rig, "hello")
+        rig.say('{"response": "I can click, type and scroll for you. Tell me wh',
+                final=True, finish_reason="length")
+        self.assertEqual(rig.ctl.mode, Mode.IDLE)
+        self.assertEqual(rig.notes[-1].kind, "say")
+        self.assertEqual(rig.notes[-1].text, "I can click, type and scroll for you. Tell me wh ...")
+        self.assertEqual(rig.clicks(), [])
+
+    def test_a_command_cut_off_by_the_output_limit_is_never_run(self):
+        for reply in ('{"command": "click 320 18', '{"command": "click 320 180"',
+                      '{"response": "', "click 320 18"):
+            rig = Rig(max_inference_retries=0)
+            started(rig)
+            rig.say(reply, final=True, finish_reason="length")
+            self.assertEqual(rig.clicks(), [], reply)
+            self.assertEqual(rig.ctl.pause_reason, "inference_failed:parse_abnormal_end_length")
+
+    def test_the_log_shows_what_the_model_wrote_and_a_plain_reason(self):
+        from starlight.notices import format_notice, pause_hint
+        rig = Rig(max_inference_retries=1)
+        started(rig)
+        rig.say("I think you should click the button\n")
+        retry = next(n for n in rig.notes if n.kind == "retry")
+        self.assertIn("model wrote: I think you should click the button", format_notice(retry))
+        rig.frame()
+        rig.say("still not a command\n")
+        paused = rig.notes[-1]
+        self.assertEqual(paused.kind, "paused")
+        self.assertIn("not a valid command or response", pause_hint(paused))
+        self.assertNotIn("model wrote", str(rig.ctl.receipts))     # nothing of it is recorded
+
+    def test_the_simulator_answers_within_the_output_limit(self):
+        import json
+        from starlight.core.config import Config
+        from .sim import ChatContext, OraclePolicy
+        for text in ("hello", "Open safari", "what can you do?"):
+            reply = OraclePolicy()(ChatContext(f"TASK: {text}\nCURRENT 640x360 frame 1", 1))
+            self.assertLess(len(reply), Config().max_tokens)
+            self.assertIn("response", json.loads(reply))
 
 
 if __name__ == "__main__":

@@ -17,8 +17,8 @@ python -m unittest discover -s tests -t .
 | `tests/test_http.py` | The scripted model's HTTP server and the agent's HTTP transport over loopback: streaming, abort on disconnect, error statuses, API key |
 | `tests/test_units.py` | Command parser, coordinate transform, frame memory, prompt builder, SSE decoding |
 | `tests/test_controller.py` | The page 1 trace and every interruption and failure rule |
-| `tests/test_e2e.py` | Runtime, simulated desktop and scripted model together |
-| `tests/test_controls.py` | Every command: grammar, the shared adapter logic (click, drag, chords, held keys), the gate's rules and the verifier on the simulator; the macOS adapter's permission-free parts |
+| `tests/test_e2e.py` | Runtime, a fake desktop and a scripted model together (both from `tests/sim/`) |
+| `tests/test_controls.py` | Every command: grammar, the shared adapter logic (click, drag, chords, held keys), the gate's rules and the verifier on a fake desktop; the macOS adapter's permission-free parts |
 | `tests/test_efficiency.py` | Frame dedup, retrieval without embeddings, cache-stable history labels, settle, idle capture rate, takeover, pre-opened connections, error messages, a silent server, readiness fallback |
 | `tests/test_app.py` | Voice routes (command transcripts, failures, per-OS choice), the mic button, app settings (no key on disk, never starts armed), the session thread, and a whole session driven through the window (skipped where there is no Tk or display) |
 | `tests/test_remote.py` | Conversation prompts (prefix growth, retry, starting afresh), the wire protocol, and a full session between a server and a PC-side client over a real WebSocket: local stop, stale and disabled commands rejected on the PC, dry run, disconnect, token, version, busy (the socket tests need `websockets`) |
@@ -147,7 +147,7 @@ window does not change the foreground window id.
 ## 1d. Voice input in the app
 
 1. **macOS.** Switch Dictation on (System Settings > Keyboard). Start a
-   simulator session, press **Mic** and say "focus search". Pass: the Dictation
+   session, press **Mic** and say "focus search". Pass: the Dictation
    indicator appears and the words land in the task box at the caret. Tk
    reports an empty selection to the system, so check that dictating into a box
    that already has text appends rather than overwrites. Press **Stop mic**:

@@ -16,10 +16,11 @@ from starlight.brain.events import (CancelRequest, DeltaEvent, Dispatch, FrameEv
                                   ReceiptEvent, RequestRefresh, SetTimer, StartRequest,
                                   TimerEvent)
 from starlight.safety.gate import Gate
-from starlight.capture.memory import FrameMemory, HashingEmbedder
+from starlight.capture.memory import FrameMemory
+from .sim import HashingEmbedder
 from starlight.core.metrics import Metrics
 from starlight.core.records import Delta
-from starlight.sim import SimulatedDesktop
+from .sim import SimulatedDesktop
 
 
 class Rig:
