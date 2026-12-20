@@ -1,6 +1,6 @@
-"""The app's engine room: settings, and a session that runs the agent off the UI thread.
+"""Behind every interface: settings, and a session that runs the agent off the UI thread.
 
-The runtime lives on its own asyncio loop in a background thread. The window
+The runtime lives on its own asyncio loop in a background thread. An interface
 talks to it only through the methods here, and hears back only through the
 `emit(kind, text)` callback, which is called from that background thread.
 Nothing in this file imports a GUI toolkit, so it is tested headless.
@@ -29,6 +29,10 @@ SOURCE_LABELS = {"server": "StarLight server (stateful)", "endpoint": "Model ser
 
 
 def settings_path() -> Path:
+    """Where the app remembers its fields. STARLIGHT_SETTINGS overrides the location."""
+    override = os.environ.get("STARLIGHT_SETTINGS")
+    if override:
+        return Path(override)
     if sys.platform == "win32":
         base = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
     elif sys.platform == "darwin":
@@ -40,8 +44,8 @@ def settings_path() -> Path:
 
 @dataclass
 class Settings:
-    """What the window's fields hold. The API key is deliberately not here: it is typed
-    per run, kept in memory and never written to disk."""
+    """What an interface's settings hold. The API key is deliberately not here: each shell
+    keeps it in the OS keychain and passes it in for the run; it is never written here."""
 
     source: str = "server"
     endpoint: str = "http://127.0.0.1:8000"
@@ -57,7 +61,8 @@ class Settings:
     max_edge: int = 1280
     reasoning_effort: str = ""
     allow_open: list[str] = field(default_factory=list)
-    voice_command: str = ""        # a program that listens and prints the transcript
+    auto_resume_s: float = 2.0     # after you take over, carry on once you have been idle
+                                   # this long; 0 waits for Resume
 
     @classmethod
     def load(cls, path: Path | None = None) -> "Settings":
@@ -86,6 +91,8 @@ class Settings:
         return Options(
             server=self.server.strip() if src == "server" else None,
             token=(api_key or None) if src == "server" else None,
+            token_env=(self.key_env.strip() or None) if src == "server" and not api_key
+            else None,
             provider=self.provider if src == "provider" else None,
             endpoint=self.endpoint.strip() if src == "endpoint" else None,
             model=self.model.strip() or None,
@@ -153,6 +160,23 @@ class Session:
 
     def instruct(self, text: str, history: bool = False) -> None:
         self._call("instruct", text, history)
+
+    def say(self, text: str, history: bool = False) -> None:
+        """Whatever the user typed, wherever the session is: a new task when idle, a
+        correction during a task, and when paused a correction that also resumes. The
+        user never has to resume or restart by hand."""
+        def run() -> None:
+            runtime = self._runtime
+            if runtime is None:
+                return
+            if runtime.mode in (Mode.IDLE, Mode.CLOSED):
+                runtime.instruct(text, history)
+            elif runtime.mode is Mode.PAUSED:
+                runtime.correct(text)
+                runtime.resume()
+            else:
+                runtime.correct(text)
+        self._loop.call_soon_threadsafe(run)
 
     def correct(self, text: str) -> None:
         self._call("correct", text)
@@ -236,12 +260,14 @@ class Session:
 
     async def _check_server(self, settings: Settings, token) -> str:
         """Can a session be opened on the StarLight server? Opens one and closes it."""
+        from ..bootstrap import server_token
         from ..client.remote import open_session
         from ..core.clock import SystemClock
         try:
-            ws, _, _ = await open_session(settings.server.strip(), token or None, Config(),
+            token = server_token(settings.to_options(token, check=True))
+            ws, _, _ = await open_session(settings.server.strip(), token, Config(),
                                           SystemClock().now())
-        except RuntimeError as error:
+        except (RuntimeError, ValueError) as error:
             return f"reached:     no\ndetail:      {error}"
         await ws.close()
         return "reached:     yes\nauthorized:  yes\nsession:     the server accepted a session"
@@ -262,6 +288,9 @@ class Session:
                 hint = pause_hint(note, runtime.error_detail if runtime else None)
                 if hint:
                     self._say("           " + hint)
+                self._emit("notice", json.dumps({
+                    "kind": note.kind, "text": note.text, "hint": hint or "",
+                    "reason": str(note.ids.get("reason", ""))}))
                 self._emit("mode", runtime.mode.value if runtime else "")
 
             if "remote" in extras:
@@ -285,6 +314,12 @@ class Session:
                 if mode != last:
                     self._emit("mode", mode)
                     last = mode
+                # You took over; once your hands are off again, carry on by itself.
+                if (runtime.mode is Mode.PAUSED and runtime.pause_reason == "takeover"
+                        and settings.auto_resume_s > 0):
+                    idle = getattr(desktop, "user_idle_s", lambda: None)()
+                    if idle is not None and idle >= settings.auto_resume_s:
+                        runtime.resume()
             await runner
         except (ServeError, ValueError, RuntimeError, PermissionError, OSError) as error:
             self._emit("error", str(error))

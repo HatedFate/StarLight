@@ -106,6 +106,39 @@ class GrammarTests(unittest.TestCase):
                 feed(bad)
 
 
+class ReplySchemaTests(unittest.TestCase):
+    def test_schema_allows_only_enabled_commands_and_puts_kind_first(self):
+        import re
+        from starlight.core.commands import reply_schema
+        schema = reply_schema(("click", "type", "press", "wait", "done"))
+        act, talk = schema["anyOf"]
+        self.assertEqual(list(act["properties"]), ["kind", "command"])
+        self.assertEqual(list(talk["properties"]), ["kind", "response"])
+        self.assertEqual(act["properties"]["kind"], {"const": "command"})
+        pattern = re.compile(act["properties"]["command"]["pattern"])
+        for good in ("click 40 80", "click 40 80 right", "click 40 80 x2", 'type "MIT"',
+                     'type "say \\"hi\\""', "press ctrl+l", "press enter", "wait 250",
+                     'done "ok"'):
+            self.assertTrue(pattern.match(good), good)
+            self.assertIsNotNone(parse(good), good)          # and the parser agrees
+        for bad in ("drag 1 2 3 4", "scroll 1 2 0 5", "click 40", "click 40 80 left 1",
+                    "rm -rf /", "click 40 80\nclick 1 1", 'open "Safari"', ""):
+            self.assertFalse(pattern.match(bad), bad)
+
+    def test_schema_is_sent_only_when_asked_for(self):
+        from starlight.providers.model import ModelClient
+        rig = Rig()
+        rig.send(Instruction("Focus Search"))
+        rig.frame()
+        request = rig.requests[-1]
+        self.assertNotIn("response_format", ModelClient(None, Config()).build_payload(request))
+        payload = ModelClient(None, Config(constrain_output=True)).build_payload(request)
+        self.assertEqual(payload["response_format"]["type"], "json_schema")
+        self.assertIn("anyOf", payload["response_format"]["json_schema"]["schema"])
+        line = ModelClient(None, Config(constrain_output=True, reply_format="line"))
+        self.assertNotIn("response_format", line.build_payload(request))
+
+
 class Recorder(BaseDesktop):
     """A BaseDesktop whose primitives only write down what they were asked to do."""
 

@@ -155,7 +155,7 @@ src/starlight/
 ```
 
 - `pip install starlight` on the PC; `pip install "starlight[server]"` on the node.
-- Entry points: `starlight-app` / `starlight` (client), `starlight-server`.
+- Entry points: `starlight` and `starlight-agent` (client), `starlight-server`.
 - The layer test is extended: `client` and `server` may import `core` and
   `protocol`, never each other.
 

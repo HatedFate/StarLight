@@ -1,0 +1,37 @@
+# Builds every part on its own OS. The Windows and Linux shells cannot be built on
+# the Mac where they were written, so this is the first place they are compiled.
+name: build
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install ".[remote]"
+      - run: python -m unittest discover -s tests -t .
+      - name: Linux shell parses
+        run: python -m py_compile apps/linux/starlight_gtk.py
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift build -c release
+        working-directory: apps/macos
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - run: dotnet build -c Release -p:Platform=x64
+        working-directory: apps/windows/StarLight

@@ -69,6 +69,8 @@ class Config:
     # it is acting or talking: {"command": "click 320 180"} or {"response": "Hello"}.
     # A bare command line is still accepted. "line": the bare command line only.
     reply_format: str = "json"
+    constrain_output: bool = False         # send the reply's JSON schema with each request, for
+                                           # servers (vLLM, SGLang) that can enforce it
     parser_max_bytes: int = 1024
     parser_lenient: bool = False           # skip blank/code-fence lines before the command
     coordinate_space: str = "pixel"        # what the model answers in: pixel or norm1000

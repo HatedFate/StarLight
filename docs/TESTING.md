@@ -20,7 +20,7 @@ python -m unittest discover -s tests -t .
 | `tests/test_e2e.py` | Runtime, a fake desktop and a scripted model together (both from `tests/sim/`) |
 | `tests/test_controls.py` | Every command: grammar, the shared adapter logic (click, drag, chords, held keys), the gate's rules and the verifier on a fake desktop; the macOS adapter's permission-free parts |
 | `tests/test_efficiency.py` | Frame dedup, retrieval without embeddings, cache-stable history labels, settle, idle capture rate, takeover, pre-opened connections, error messages, a silent server, readiness fallback |
-| `tests/test_app.py` | Voice routes (command transcripts, failures, per-OS choice), the mic button, app settings (no key on disk, never starts armed), the session thread, and a whole session driven through the window (skipped where there is no Tk or display) |
+| `tests/test_app.py` | The agent process native shells talk to (connect, reconnect, held text, resume, bad requests), settings (no key on disk, never starts armed) and the session thread |
 | `tests/test_remote.py` | Conversation prompts (prefix growth, retry, starting afresh), the wire protocol, and a full session between a server and a PC-side client over a real WebSocket: local stop, stale and disabled commands rejected on the PC, dry run, disconnect, token, version, busy (the socket tests need `websockets`) |
 | `tests/test_layout.py` | The layer order: no module imports a higher layer, `core` stands alone, only adapters and the app touch OS or GUI libraries |
 | `tests/test_serve.py` | Model-installed check, engine choice, vLLM/SGLang/ssh command lines, start/wait/stop against a stand-in health server, provider keys and payloads, Claude translation against a fake SDK client |
@@ -31,6 +31,9 @@ python -m unittest discover -s tests -t .
 | Module | Why it could not be run | Needs |
 |---|---|---|
 | `src/starlight/act/adapters/windows.py` | Written on macOS | Windows 10 or 11 |
+| `apps/windows` (the C# shell) | Written on macOS; never compiled | Windows with the .NET 8 SDK; see `apps/windows/README.md` |
+| `apps/linux/starlight_gtk.py` (the GTK shell) | Written on macOS; never run | Linux with GTK 4 and libadwaita; see `apps/linux/README.md` |
+| `.github/workflows/build.yml` | Never run | A push to GitHub |
 | `src/starlight/act/adapters/linux.py` | Written on macOS | Linux with an X11 session, libX11 and libXtst |
 | Capture and input in `src/starlight/act/adapters/macos.py` | The authoring process had neither Screen Recording nor input permission | Both permissions for the app that runs Python |
 | A completed reply over TLS | The real OpenAI and Gemini endpoints were reached only up to their key check (401, 400) | An API key |
@@ -143,25 +146,6 @@ window does not change the foreground window id.
    `é` on a US layout). The adapter remaps a spare keycode for these and must
    restore it afterwards (`xmodmap -pke | tail -1` before and after).
 4. In a Wayland session the adapter must refuse to start.
-
-## 1d. Voice input in the app
-
-1. **macOS.** Switch Dictation on (System Settings > Keyboard). Start a
-   session, press **Mic** and say "focus search". Pass: the Dictation
-   indicator appears and the words land in the task box at the caret. Tk
-   reports an empty selection to the system, so check that dictating into a box
-   that already has text appends rather than overwrites. Press **Stop mic**:
-   Dictation must end. With Dictation switched off, macOS should offer to
-   enable it.
-2. **Windows.** Press **Mic**. Pass: the voice typing bar opens and words land
-   in the task box. If nothing opens, the injected Windows+H was ignored: note
-   the Windows build.
-3. **Any OS, command route.** Put `"voice_command": "<program>"` in the
-   settings file (its path is `settings_path()` in `src/starlight/app/session.py`), restart,
-   press **Mic**, speak, press **Stop mic**. Pass: the program's output is in
-   the box; a program that prints nothing gives "nothing was heard".
-4. Pressing Mic during a live `--execute` task pauses it (a click is a
-   takeover), like typing a correction does.
 
 ## 2. A real inference server
 

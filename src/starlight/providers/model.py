@@ -14,6 +14,7 @@ from typing import AsyncIterator, Callable, Protocol
 
 from ..core.config import Config
 from ..capture.imaging import encode_image
+from ..core.commands import reply_schema
 from ..core.records import Delta, Frame, Prompt, Request, RequestKey
 
 CHAT_PATH = "/v1/chat/completions"
@@ -125,6 +126,9 @@ class ModelClient:
             payload["reasoning_effort"] = self.cfg.reasoning_effort
         if req.prompt.session_id:
             payload["session_id"] = req.prompt.session_id
+        if self.cfg.constrain_output and self.cfg.reply_format == "json":
+            payload["response_format"] = {"type": "json_schema", "json_schema": {
+                "name": "starlight_reply", "schema": reply_schema(self.cfg.enabled_commands)}}
         return payload
 
     async def stream(self, req: Request) -> AsyncIterator[Delta]:

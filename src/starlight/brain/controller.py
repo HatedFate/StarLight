@@ -100,7 +100,10 @@ class Controller:
             return self._on_instruction(Instruction(ev.text))
         self.gate.revoke()                          # invalidate before any network I/O
         effects = self._drop_active()
-        self.timeline.append(("correction", ev.text))
+        if self.goal is None:                       # paused with no task: this is the task
+            self.goal, self.timeline, self._told = ev.text, [], -1
+        else:
+            self.timeline.append(("correction", ev.text))
         self.retries_used = 0
         self._correction_ns = self.clock.now()
         if self.mode in (Mode.PAUSED, Mode.CHECKING, Mode.VERIFYING):
@@ -226,8 +229,8 @@ class Controller:
             self.timeline.append(("note", f"your reply {json.dumps(wrote)} was not a valid "
                                           f"reply ({error}). " + (
                                               'Reply with exactly one JSON object, for example: '
-                                              '{"command": "click 320 180"} or '
-                                              '{"response": "..."}'
+                                              '{"kind": "command", "command": "click 320 180"} '
+                                              'or {"kind": "response", "response": "..."}'
                                               if self.cfg.reply_format == "json" else
                                               "Reply with exactly one command line in the "
                                               "listed form, for example: click 320 180")))
@@ -334,7 +337,12 @@ class Controller:
         command = action.command
         self._clear_pending()
         if receipt.status is ReceiptStatus.DRY_RUN:
-            self.timeline.append(("note", f"{render(command, True)} -> proposed only (dry run)"))
+            # Say plainly that nothing was wrong with it, or the model takes the lack of
+            # effect as a failure and tries something else on the next ask.
+            self.timeline.append(("note", f"{render(command, True)} -> shown to the user as a "
+                                          "preview and NOT carried out, so the screen is "
+                                          "unchanged. If it is still the right next action, "
+                                          "give the same command again"))
             return self._pause("dry_run", [Notify("dry_run", ids, render(command))])
         effects = [Notify("rejected", {**ids, "reason": receipt.reason})]
         if self.mode is Mode.PAUSED:

@@ -88,7 +88,7 @@ class _LASTINPUTINFO(ctypes.Structure):
 
 def tap_chord(*keys: str) -> bool:
     """Press and release a chord of canonical key names (e.g. "cmd", "h") with SendInput.
-    For callers outside a session, such as the app's voice-typing shortcut."""
+    For callers outside a session."""
     user32 = ctypes.WinDLL("user32", use_last_error=True)
 
     def event(key: str, up: bool) -> _INPUT:

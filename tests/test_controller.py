@@ -442,8 +442,8 @@ class StructuredReplyTests(unittest.TestCase):
 
     def test_the_prompt_asks_for_the_structure(self):
         system = Rig().ctl.context.system
-        self.assertIn('{"command": "click 320 180"}', system)
-        self.assertIn('{"response":', system)
+        self.assertIn('{"kind": "command", "command": "click 320 180"}', system)
+        self.assertIn('{"kind": "response", "response":', system)
         self.assertNotIn('{"command"', Rig(reply_format="line").ctl.context.system)
 
     def test_malformed_objects_fail_closed_and_are_explained(self):

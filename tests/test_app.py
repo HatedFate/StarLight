@@ -1,4 +1,5 @@
-"""The app: settings, the session thread, and the window driven without a user."""
+"""What the native shells sit on: settings, the session thread, and the agent process."""
+import json
 import queue
 import tempfile
 import time
@@ -33,6 +34,12 @@ def collect(events, until, timeout_s=10.0, on_event=None):
 
 
 class SettingsTests(unittest.TestCase):
+    def test_tests_do_not_touch_the_real_settings_file(self):
+        import os
+        from starlight.app.session import settings_path
+        self.assertEqual(str(settings_path()), os.environ["STARLIGHT_SETTINGS"])
+        self.assertIn("starlight-test-", str(settings_path()))
+
     def test_round_trip_never_stores_a_key_or_an_armed_session(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "nested" / "settings.json"
@@ -71,6 +78,11 @@ class SettingsTests(unittest.TestCase):
         self.assertTrue(config.dry_run)
         self.assertIn("scroll", config.enabled_commands)
         self.assertEqual(config.coordinate_space, "norm1000")
+        named = Settings(source="server", key_env="MY_TOKEN")
+        self.assertEqual((named.to_options().token_env, named.to_options().token),
+                         ("MY_TOKEN", None))
+        self.assertEqual((named.to_options("typed").token_env, named.to_options("typed").token),
+                         (None, "typed"))                     # a typed token wins
         launch = Settings(source="launch", model="org/name", host="me@gpu1").to_options()
         self.assertEqual((launch.host, launch.endpoint, launch.engine), ("me@gpu1", None, "auto"))
 
@@ -124,174 +136,108 @@ class SessionTests(unittest.TestCase):
         self.assertFalse(self.session._thread.is_alive())
 
 
-class VoiceTests(unittest.TestCase):
-    def run_command(self, code, stop_after=None):
-        import sys
-        from starlight.app.voice import CommandVoice
-        heard, done = [], queue.Queue()
-        command = f'"{sys.executable}" -c "{code}"'
-        voice = CommandVoice(command, heard.append, done.put)
-        self.assertIsNone(voice.unavailable())
-        voice.start()
-        if stop_after is not None:
-            time.sleep(stop_after)
-            voice.stop()
-        return heard, done.get(timeout=10)
+class ServiceTests(unittest.TestCase):
+    """The agent process a native shell drives, one JSON object per line."""
 
-    def test_command_output_becomes_the_transcript(self):
-        heard, error = self.run_command("print('focus  the\\nsearch box')")
-        self.assertEqual((heard, error), (["focus the search box"], None))
+    class Out:
+        def __init__(self):
+            self.events = queue.Queue()
 
-    def test_command_that_hears_nothing_or_fails_is_reported(self):
-        heard, error = self.run_command("pass")
-        self.assertEqual((heard, error), ([], "nothing was heard"))
-        heard, error = self.run_command("import sys; sys.exit('no microphone')")
-        self.assertEqual(heard, [])
-        self.assertIn("no microphone", error)
+        def write(self, text):
+            for line in text.splitlines():
+                if line.strip():
+                    self.events.put(json.loads(line))
 
-    def test_second_press_ends_a_listening_command(self):
-        heard, error = self.run_command("import time; time.sleep(30)", stop_after=0.3)
-        self.assertEqual(heard, [])
-        self.assertIsNotNone(error)
+        def flush(self):
+            pass
 
-    def test_route_follows_settings_and_platform(self):
-        import sys
-        from starlight.app import voice
-        noop = lambda *_: None
-        self.assertIsInstance(voice.make_voice("rec --print", noop, noop), voice.CommandVoice)
-        route = voice.make_voice("", noop, noop)
-        if sys.platform == "darwin":
-            self.assertIsInstance(route, voice.MacDictation)
-            self.assertTrue(route.inserts_itself)
-        elif sys.platform == "win32":
-            self.assertIsInstance(route, voice.WindowsVoiceTyping)
-        else:
-            self.assertIn("voice_command", route.unavailable())
-        missing = voice.CommandVoice("definitely-not-a-program-xyz", noop, lambda e: errors.append(e))
-        errors = []
-        missing.start()
-        self.assertIn("could not run", errors[0])
-
-
-class FakeVoice:
-    name = "fake"
-    inserts_itself = True
-
-    def __init__(self):
-        self.calls, self.problem = [], None
-
-    def unavailable(self):
-        return self.problem
-
-    def start(self):
-        self.calls.append("start")
-
-    def stop(self):
-        self.calls.append("stop")
-
-
-class WindowTests(unittest.TestCase):
     def setUp(self):
-        try:
-            import tkinter as tk
-            self.root = tk.Tk()
-        except Exception as error:                   # no Tk, or no display
-            self.skipTest(f"no window system: {error}")
-        self.root.withdraw()
-        from starlight.app.window import Window
-        self.window = Window(self.root, Settings(), fake_backend)
-        self.addCleanup(self._close)
+        from starlight.app.service import Service
+        self.out = self.Out()
+        self.service = Service(self.out, fake_backend, retry_s=0.2)
+        self.addCleanup(self.service.close)
+        self.seen = []
 
-    def _close(self):
-        self.window.session.shutdown()
-        self.root.destroy()
-
-    def pump(self, until, timeout_s=10.0):
+    def until(self, predicate, timeout_s=10.0):
         deadline = time.time() + timeout_s
         while time.time() < deadline:
-            self.window.drain()
-            self.root.update()
-            if until():
-                return
-            time.sleep(0.02)
-        self.fail("timed out; log:\n" + self.window.log.get("1.0", "end"))
+            try:
+                event = self.out.events.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            self.seen.append(event)
+            if predicate(event):
+                return event
+        self.fail(f"timed out; saw {self.seen[-8:]}")
 
-    def log(self):
-        return self.window.log.get("1.0", "end")
+    def connected(self):
+        self.service.handle({"op": "start", "settings": {"source": "server"}, "token": "t"})
+        self.until(lambda e: e["event"] == "state" and e["connection"] == "connected")
 
-    def test_mic_is_opt_in_and_typing_stays_the_default(self):
-        window = self.window
-        voice = window.voice = FakeVoice()
-        self.assertEqual(str(window.mic_button.cget("state")), "disabled")   # no session yet
-        window.on_mic()
-        self.assertEqual(voice.calls, [])
-        window.on_start()
-        self.pump(lambda: window.running)
-        self.assertFalse(window.listening)                    # a session starts in text mode
-        window.on_mic()
-        self.assertEqual((voice.calls, window.listening), (["start"], True))
-        self.assertEqual(str(window.mic_button.cget("text")), "Stop mic")
-        window.on_mic()
-        self.assertEqual((voice.calls, window.listening), (["start", "stop"], False))
-        window.on_mic()
-        window.handle("voice", "Focus Search")                # a transcript arrives
-        window.handle("voice_done", "")
-        self.assertEqual(window.vars["task"].get(), "Focus Search")
-        self.assertFalse(window.listening)
-        window.on_mic()
-        window.on_send()                                      # sending also ends listening
-        self.assertEqual(voice.calls[-1], "stop")
-        self.pump(lambda: "Search focused" in self.log())
-        voice.problem = "no voice here"
-        window.on_mic()
-        self.assertIn("no voice here", self.log())
-        self.assertFalse(window.listening)
+    def test_hello_reports_the_version(self):
+        self.service.handle({"op": "hello", "version": 1})
+        self.assertEqual(self.until(lambda e: e["event"] == "hello")["version"], 1)
+        self.service.handle({"op": "hello", "version": 99})
+        self.assertEqual(self.until(lambda e: e["event"] == "error")["kind"], "version")
 
-    def test_thumbnail_is_blank(self):
-        self.assertEqual(self.window.thumbnail.find_all(), ())
-        self.assertEqual(self.window._icon.width(), 64)
+    def test_start_connects_and_say_gets_a_reply_and_a_result(self):
+        self.connected()
+        self.service.handle({"op": "say", "text": "hello"})
+        note = self.until(lambda e: e["event"] == "notice" and e["kind"] == "say")
+        self.assertIn("simulator", note["text"])
+        self.service.handle({"op": "say", "text": "Focus Search"})
+        self.until(lambda e: e["event"] == "notice" and e["kind"] == "done")
+        self.assertTrue(any(e["event"] == "state" and e["mode"] == "verifying"
+                            for e in self.seen))
 
-    def test_rows_follow_the_source(self):
-        window = self.window
-        shown = lambda: {k for k, (_, w) in window.rows.items() if w.winfo_manager()}
-        self.assertEqual(shown(), {"source", "server", "api_key"})    # opens on the server
-        self.assertEqual(len(window.source_box.cget("values")), 4)    # and offers no simulator
-        for index, expected in ((0, {"source", "server", "api_key"}),
-                                (1, {"source", "endpoint", "model", "api_key", "key_env"}),
-                                (2, {"source", "provider", "model", "api_key", "key_env"}),
-                                (3, {"source", "model", "host"})):
-            window.source_box.current(index)
-            window._on_source()
-            self.assertEqual(shown(), expected)
-        self.assertEqual(str(window.task_entry.cget("state")), "disabled")
+    def test_text_sent_before_the_connection_is_held(self):
+        self.service.handle({"op": "start", "settings": {}, "token": "t"})
+        self.service.handle({"op": "say", "text": "Focus Search"})   # not connected yet
+        self.until(lambda e: e["event"] == "notice" and e["kind"] == "done")
 
-    def test_missing_fields_are_explained_not_started(self):
-        self.window.source_box.current(1)
-        self.window._on_source()
-        self.window.vars["endpoint"].set("gpu1")
-        self.window.on_start()
-        self.assertIn("http://", self.log())
-        self.assertFalse(self.window.session.running)
+    def test_a_session_that_ends_is_reopened_until_end(self):
+        self.connected()
+        self.service.session.end()
+        self.until(lambda e: e["event"] == "state" and e["connection"] == "connecting")
+        self.until(lambda e: e["event"] == "state" and e["connection"] == "connected")
+        self.service.handle({"op": "end"})
+        self.until(lambda e: e["event"] == "state" and e["connection"] == "off")
+        time.sleep(0.6)
+        self.assertFalse(self.service.running)                # and stays off
 
-    def test_a_whole_session_through_the_window(self):
-        window = self.window
-        window.on_check()
-        self.pump(lambda: "stream:      completed" in self.log())
-        window.on_start()
-        self.pump(lambda: window.running)
-        self.assertEqual(str(window.start_button.cget("text")), "End session")
-        self.assertEqual(str(window.source_box.cget("state")), "disabled")
-        window.vars["task"].set("Focus Search")
-        window.on_send()
-        self.pump(lambda: "Search focused" in self.log())
-        self.assertEqual(window.vars["task"].get(), "")
-        window.on_stop()
-        self.pump(lambda: window.mode == "paused")
-        self.assertEqual(str(window.resume_button.cget("state")), "normal")
-        window.on_start()                                    # End session
-        self.pump(lambda: not window.running)
-        self.assertEqual(str(window.start_button.cget("text")), "Start session")
-        self.assertIn("No session running", str(window.status.cget("text")))
+    def test_stop_then_typing_resumes(self):
+        self.connected()
+        self.service.handle({"op": "stop"})
+        self.until(lambda e: e["event"] == "state" and e["mode"] == "paused")
+        self.service.handle({"op": "say", "text": "Click Go"})
+        self.until(lambda e: e["event"] == "notice" and e["kind"] == "done")
+
+    def test_bad_requests_are_reported_not_fatal(self):
+        import io
+        from starlight.app.service import Service
+        out = self.Out()
+        service = Service(out, fake_backend)
+        service.serve(io.StringIO('not json\n{"op": "dance"}\n{"op": "hello", "version": 1}\n'
+                                  '{"op": "quit"}\n{"op": "hello", "version": 1}\n'))
+        events = []
+        while not out.events.empty():
+            events.append(out.events.get())
+        self.assertEqual([e["event"] for e in events], ["error", "error", "hello"])
+        self.assertFalse(service.session._thread.is_alive())  # quit shut it down
+
+    def test_incomplete_settings_are_explained_instead_of_retried(self):
+        from starlight.app.service import Service
+        out = self.Out()
+        service = Service(out, retry_s=0.1)                   # no stand-in: real settings check
+        self.addCleanup(service.close)
+        service.handle({"op": "start", "settings": {"source": "endpoint", "model": ""}})
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            event = out.events.get(timeout=5)
+            if event["event"] == "error":
+                break
+        self.assertEqual(event["kind"], "settings")
+        self.assertFalse(service.keep)
 
 
 if __name__ == "__main__":
