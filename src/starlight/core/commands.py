@@ -72,7 +72,10 @@ def reply_schema(enabled: tuple[str, ...], max_response_chars: int = 600,
     by a pattern. `done` is a field here, not a command. The parser still checks
     everything: this only keeps the model from producing a reply that could not be
     valid."""
-    n, s, text = "(0|[1-9][0-9]{0,3})", "-?(0|[1-9][0-9]{0,3})", '"([^"\\\\]|\\\\.){1,300}"'
+    # Text is written bare, with no quotes around it (`type Safari`), and may hold no
+    # quote or backslash: a quote inside a JSON string has to be escaped, and schema-
+    # constrained decoders apply the pattern to the escaped text, where it never fits.
+    n, s, text = "(0|[1-9][0-9]{0,3})", "-?(0|[1-9][0-9]{0,3})", '[^"\\\\]{1,300}'
     forms = {
         "move": f"move {n} {n}",
         "click": f"click {n} {n}( (left|right|middle))?( x[1-3])?",
@@ -241,6 +244,7 @@ class CommandParser:
                 line = self._from_fields(line)
             if not isinstance(line, str):
                 raise ParseError("bad_command_value")
+            line = self._bare_text(line)
             commands.append(self._parse(self._closest(line) if self.lenient else line))
             if isinstance(commands[-1], Done):        # nothing runs after done
                 finished = False
@@ -253,6 +257,20 @@ class CommandParser:
         self.queued = tuple(commands[1:])
         self.accepted_line, self.rejected_line = text[:end], None
         return commands[0]
+
+    def _bare_text(self, line: str) -> str:
+        """Inside a JSON reply the text of `type` and `open` is written bare:
+        `type Safari`. Turn it into the quoted form of the grammar. Text that already
+        is one JSON string is left alone."""
+        element = r"(?: #[1-9][0-9]{0,5})?" if "type_element" in self.enabled else ""
+        match = re.fullmatch(rf"\s*(type{element}|open) (.+?)\s*", line, re.DOTALL | re.IGNORECASE)
+        if match is None:
+            return line
+        try:
+            quoted = isinstance(json.loads(match[2]), str)
+        except ValueError:
+            quoted = False
+        return line if quoted else f"{match[1].lower()} {json.dumps(match[2])}"
 
     @staticmethod
     def _partial_string(body: str) -> str:
