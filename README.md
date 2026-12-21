@@ -1,7 +1,11 @@
+<p align="center">
+  <img src="src/starlight/app/assets/logo_256.png" alt="StarLight logo" width="128">
+</p>
+
 # StarLight
 
-StarLight watches one desktop, takes typed instructions and executes one
-validated command per model request.
+StarLight watches one desktop, takes typed instructions and carries them out
+one validated command at a time.
 
 The model is served by **vLLM or SGLang**, chosen automatically, on this
 machine by default or on a remote server you name. A hosted API (GPT, Claude,
@@ -227,13 +231,33 @@ sends input. Follow `docs/TESTING.md` before using it.
 | `--history` | Attach relevant earlier screens to every task. `recall <task>` does it for one task. |
 
 While it runs, type a task, or `fix <text>`, `stop`, `resume`, `approve`,
-`quit`. Touching the mouse or keyboard during a task pauses it (takeover);
+`undo [N]`, `quit`. Touching the mouse or keyboard during a task pauses it (takeover);
 `resume` continues.
 
-## Commands
+## Replies and commands
 
-One command per line, following Freefall's grammar. Coordinates refer to the
-CURRENT image.
+The model answers with one JSON object:
+
+```
+{"reply": "Opening Safari.", "commands": ["press cmd+space", "type Safari", "press enter"], "done": false}
+```
+
+- `reply`: a short sentence for the user. It is shown even when commands follow.
+- `commands`: up to `max_commands_per_reply` (3) commands, run in order; `[]`
+  when the model is only talking. Each is sent only after the one before it was
+  seen to take effect; otherwise the rest are dropped and the model is asked
+  again.
+- `done`: true when the task is complete once these commands have run.
+
+With `--server` the schema of this object is sent with every request
+(`response_format: json_schema`), so vLLM can only produce valid replies.
+Inside a reply, text is written bare (`type Safari`, `open Safari`): quotes
+inside a JSON string cannot be matched by a constrained decoder. So under the
+schema the model cannot type a double quote or a backslash. The parser still
+reads the quoted form, the older `{"kind": ...}` form, and the line form below
+(`"reply_format": "line"`).
+
+The commands follow Freefall's grammar. Coordinates refer to the CURRENT image.
 
 ```
 move X Y                click X Y [left|right|middle] [xN]     double X Y
@@ -255,9 +279,13 @@ open "target"           done "summary"
   the tests' fake desktop provides one today, so the real adapters do not offer them.
 - Each command is verified on a later frame before the next request: a click
   by its target's change, typing by the field's value, everything else by a
-  visible change. No visible change within the deadline pauses the session
-  with an unknown outcome and nothing is repeated. `scroll` is the exception:
-  it is noted as "no visible change" and the session continues.
+  visible change. With no visible change within the deadline the model is told
+  the outcome is unknown and looks again; nothing is repeated automatically
+  (`"pause_on_unknown": true` pauses instead).
+- `undo [N]` (typed by the user, not the model) reverses the last N sent
+  commands, newest first: typing by the desktop's undo shortcut, a scroll or
+  drag by its opposite, `hold` by `release`. Clicks, key presses and `open`
+  have no opposite and are reported as not reversible.
 
 ## Frames and efficiency
 
@@ -279,12 +307,18 @@ open "target"           done "summary"
 1. An instruction puts the session in READY and asks for a fresh frame.
 2. The controller freezes that frame, builds the prompt and starts one request.
 3. Later frames replace the latest slot. They never restart generation.
-4. The parser accepts the first complete line. Anything else fails the request.
+4. The parser accepts one reply object (or, in line mode, the first complete
+   line). Anything else fails the request, which is retried once.
 5. The gate rechecks revision, window, modal, geometry and target against the
    newest frame, applies the local rules (allowlist, blocked chords, approval),
    then sends the input once.
-6. A frame captured after the send must show the expected effect before the
-   next request starts. Otherwise the session pauses with an unknown outcome.
+6. A frame captured after the send must show the expected effect. If the reply
+   listed more commands, the next one is sent then. If no effect is seen, the
+   outcome is noted as unknown.
+7. Before the next request, `after_frames` (3) views of the screen are
+   collected `after_frame_gap_ms` (350) apart. The model gets the earlier ones
+   at half size, labelled AFTER, and the last one as CURRENT, and is told to
+   check that its action did what it intended.
 
 A correction or stop revokes the revision locally before anything is cancelled
 on the server. Input that was already sent is never replayed.
