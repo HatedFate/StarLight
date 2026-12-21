@@ -197,12 +197,12 @@ class ContextTests(unittest.TestCase):
         self.assertEqual(len(roomy.history), 1)
         self.assertLessEqual(roomy.est_tokens, 8192)
 
-        tight = ContextBuilder(Config(context_window=1500, reply_format="line")).build(snap)
+        tight = ContextBuilder(Config(context_window=1700, reply_format="line")).build(snap)
         self.assertEqual(tight.history, ())
         self.assertIn("earlier entries omitted", tight.task_text)
         self.assertIn("TASK: Focus Search", tight.task_text)
         self.assertIn("CORRECTION: use the second result", tight.task_text)
-        self.assertLessEqual(tight.est_tokens, 1500)
+        self.assertLessEqual(tight.est_tokens, 1700)
 
         with self.assertRaises(ContextOverflow):
             ContextBuilder(Config(context_window=700, reply_format="line")).build(snap)

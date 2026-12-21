@@ -37,7 +37,6 @@ public static class Store
         {
             var settings = JsonSerializer.Deserialize<AgentSettings>(System.IO.File.ReadAllText(File))
                            ?? new AgentSettings();
-            settings.Execute = false;                 // never start armed
             return settings;
         }
         catch (Exception)

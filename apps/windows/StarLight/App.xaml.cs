@@ -139,6 +139,7 @@ public partial class App : Application
         switch (kind)
         {
             case "say":
+            case "undo":
                 _prompt!.SetReply(text);
                 break;
             case "done":

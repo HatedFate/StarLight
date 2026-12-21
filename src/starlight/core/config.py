@@ -49,6 +49,12 @@ class Config:
         "cmd+alt+esc", "ctrl+shift+esc", "cmd+shift+delete", "cmd+alt+shift+esc")
     confirm_keys: tuple[str, ...] = ()     # `press` chords that need user approval (e.g. "enter")
     max_held_keys: int = 4
+    after_frames: int = 3                  # views of the screen the model gets after an
+                                           # action, the last one being CURRENT; 1 = one
+    after_frame_gap_ms: float = 350.0      # time between those views
+    after_glance_scale: float = 0.5        # size of the earlier views; only CURRENT is full size
+    pause_on_unknown: bool = False         # pause when an action's effect was not seen;
+                                           # off: tell the model and carry on
     detect_takeover: bool = True           # pause when the user touches the mouse or keyboard
     takeover_grace_s: float = 0.35         # ignore input this soon after our own
 
@@ -69,6 +75,8 @@ class Config:
     # it is acting or talking: {"command": "click 320 180"} or {"response": "Hello"}.
     # A bare command line is still accepted. "line": the bare command line only.
     reply_format: str = "json"
+    max_commands_per_reply: int = 3        # commands the model may list in one reply; each
+                                           # runs only after the one before it took effect
     constrain_output: bool = False         # send the reply's JSON schema with each request, for
                                            # servers (vLLM, SGLang) that can enforce it
     parser_max_bytes: int = 1024

@@ -20,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         buildMenus()
         panel.onSubmit = { [weak self] text in self?.submit(text) }
         panel.onEscape = { [weak self] in self?.escape() }
+        panel.onStop = { [weak self] in self?.stop() }
         panel.onMenu = { [weak self] view in self?.popUpMenu(from: view) }
         panel.onMoved = { Store.panelTopLeft = $0 }
         panel.place(at: Store.panelTopLeft)
@@ -98,6 +99,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.setReply(nil)
     }
 
+    @objc private func undoLast() { submit("undo") }
+
     @objc private func approve() { agent.send(["op": "approve"]) }
 
     // ---- the agent ---------------------------------------------------------------
@@ -113,7 +116,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     "token": model.token])
     }
 
+    /// Everything the agent reports also goes to ~/Library/Logs/StarLight/app.log.
+    private lazy var logFile: FileHandle? = {
+        let folder = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Logs/StarLight")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("app.log")
+        if (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) ?? 0 > 2_000_000 {
+            try? FileManager.default.removeItem(at: file)
+        }
+        if !FileManager.default.fileExists(atPath: file.path) {
+            FileManager.default.createFile(atPath: file.path, contents: nil)
+        }
+        let handle = try? FileHandle(forWritingTo: file)
+        handle?.seekToEndOfFile()
+        return handle
+    }()
+
+    private func record(_ event: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: event, options: [.sortedKeys]),
+              let line = String(data: data, encoding: .utf8) else { return }
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        logFile?.write(Data("\(stamp) \(line)\n".utf8))
+    }
+
     private func handle(_ event: [String: Any]) {
+        record(event)
         let text = event["text"] as? String ?? ""
         switch event["event"] as? String {
         case "state":
@@ -152,7 +180,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func notice(kind: String, text: String, reason: String, hint: String) {
         switch kind {
-        case "say":
+        case "say", "undo":
             panel.setReply(text)
         case "done":
             panel.setReply(text.isEmpty ? "Done." : "Done. \(text)")
@@ -217,6 +245,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                      keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: "Stop", action: #selector(stop), keyEquivalent: "")
+        menu.addItem(withTitle: "Undo Last Action", action: #selector(undoLast), keyEquivalent: "")
         menu.addItem(withTitle: "Approve the Waiting Action", action: #selector(approve),
                      keyEquivalent: "")
         menu.addItem(.separator())

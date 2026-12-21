@@ -12,12 +12,14 @@ final class PromptPanel: NSPanel, NSTextFieldDelegate {
 
     var onSubmit: ((String) -> Void)?
     var onEscape: (() -> Void)?
+    var onStop: (() -> Void)?
     var onMenu: ((NSView) -> Void)?
     var onMoved: ((CGPoint) -> Void)?
 
     private let effect = NSVisualEffectView()
     private let field = NSTextField()
     private let dot = NSView()
+    private let stopButton = NSButton()         // takes the dot's place while a task runs
     private let reply = NSTextField(wrappingLabelWithString: "")
     private let buttons = NSStackView()
     private let separator = NSBox()
@@ -71,6 +73,16 @@ final class PromptPanel: NSPanel, NSTextFieldDelegate {
         dot.layer?.cornerRadius = 4
         setDot(.connecting)
 
+        stopButton.image = NSImage(systemSymbolName: "stop.circle.fill",
+                                   accessibilityDescription: "Stop")
+        stopButton.symbolConfiguration = .init(pointSize: 16, weight: .regular)
+        stopButton.isBordered = false
+        stopButton.contentTintColor = .systemRed
+        stopButton.toolTip = "Stop and take over (Esc)"
+        stopButton.target = self
+        stopButton.action = #selector(pressStop)
+        stopButton.isHidden = true
+
         let more = NSButton(title: "\u{22EF}", target: self, action: #selector(showMenu(_:)))
         more.isBordered = false
         more.font = .systemFont(ofSize: 14)
@@ -85,7 +97,7 @@ final class PromptPanel: NSPanel, NSTextFieldDelegate {
         buttons.orientation = .horizontal
         buttons.spacing = 8
 
-        for view in [field, dot, more, separator, reply, buttons] as [NSView] {
+        for view in [field, dot, stopButton, more, separator, reply, buttons] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             effect.addSubview(view)
         }
@@ -93,11 +105,13 @@ final class PromptPanel: NSPanel, NSTextFieldDelegate {
         NSLayoutConstraint.activate([
             field.leadingAnchor.constraint(equalTo: effect.leadingAnchor, constant: 14),
             field.centerYAnchor.constraint(equalTo: effect.topAnchor, constant: bar / 2),
-            field.trailingAnchor.constraint(equalTo: dot.leadingAnchor, constant: -9),
+            field.trailingAnchor.constraint(equalTo: dot.leadingAnchor, constant: -14),
             dot.widthAnchor.constraint(equalToConstant: 8),
             dot.heightAnchor.constraint(equalToConstant: 8),
             dot.centerYAnchor.constraint(equalTo: field.centerYAnchor),
             dot.trailingAnchor.constraint(equalTo: more.leadingAnchor, constant: -8),
+            stopButton.centerXAnchor.constraint(equalTo: dot.centerXAnchor),
+            stopButton.centerYAnchor.constraint(equalTo: dot.centerYAnchor),
             more.trailingAnchor.constraint(equalTo: effect.trailingAnchor, constant: -9),
             more.centerYAnchor.constraint(equalTo: field.centerYAnchor),
             separator.topAnchor.constraint(equalTo: effect.topAnchor, constant: bar),
@@ -162,6 +176,8 @@ final class PromptPanel: NSPanel, NSTextFieldDelegate {
         case .attention: colour = .systemRed
         }
         dot.layer?.backgroundColor = colour.cgColor
+        dot.isHidden = state == .busy
+        stopButton.isHidden = state != .busy
     }
 
     /// Show text under the bar, with optional buttons. nil hides the reply area.
@@ -192,6 +208,8 @@ final class PromptPanel: NSPanel, NSTextFieldDelegate {
     @objc private func press(_ sender: NSButton) {
         if actions.indices.contains(sender.tag) { actions[sender.tag]() }
     }
+
+    @objc private func pressStop() { onStop?() }
 
     @objc private func showMenu(_ sender: NSButton) { onMenu?(sender) }
 

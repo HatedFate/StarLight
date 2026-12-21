@@ -185,7 +185,7 @@ class InterruptionTests(unittest.TestCase):
         self.assertEqual(rig.ctl.receipts[-1].observed_frame_id, after.id)
 
     def test_lost_acknowledgment_pauses_without_retry(self):
-        rig = Rig()
+        rig = Rig(pause_on_unknown=True)
         started(rig)
         rig.desk.lose_next_ack = True
         rig.say("click 320 180\n")
@@ -205,14 +205,26 @@ class InterruptionTests(unittest.TestCase):
         self.assertEqual(len(rig.clicks()), 1)
 
     def test_send_error_pauses_as_unknown(self):
-        rig = Rig()
+        rig = Rig(pause_on_unknown=True)
         started(rig)
         rig.desk.fail_next_send = True
         rig.say("click 320 180\n")
         self.assertEqual((rig.ctl.mode, rig.ctl.pause_reason), (Mode.PAUSED, "unknown_outcome"))
 
-    def test_effect_deadline_marks_unknown_and_pauses(self):
+    def test_unseen_effect_carries_on_by_default(self):
         rig = Rig()
+        started(rig, "Click background")
+        rig.say("click 10 10\n")                            # empty area: nothing will change
+        rig.frame()
+        rig.fire("effect")
+        self.assertIsNot(rig.ctl.mode, Mode.PAUSED)          # told to the model, not paused
+        self.assertIsNone(rig.ctl.pending_receipt)
+        rig.frame()
+        self.assertIn("outcome unknown", rig.ctl.active.prompt.task_text)
+        self.assertEqual(len(rig.clicks()), 1)              # never replayed
+
+    def test_effect_deadline_marks_unknown_and_pauses(self):
+        rig = Rig(pause_on_unknown=True)
         started(rig, "Click background")
         rig.say("click 10 10\n")                            # empty area: nothing will change
         self.assertEqual(rig.ctl.mode, Mode.VERIFYING)
@@ -440,17 +452,115 @@ class StructuredReplyTests(unittest.TestCase):
         rig.frame()
         self.assertEqual(rig.ctl.mode, Mode.GENERATING)
 
+    def test_reply_text_is_shown_and_listed_commands_run_one_after_another(self):
+        rig = Rig(enabled_commands=("click", "wait", "done"))
+        started(rig)
+        rig.say('{"reply": "Clicking twice.", "commands": ["click 320 180", "click 10 10"], '
+                '"done": false}')
+        self.assertIn(("say", "Clicking twice."), [(n.kind, n.text) for n in rig.notes])
+        self.assertEqual(len(rig.clicks()), 1)                # the second waits for the first
+        self.assertEqual(rig.ctl.mode, Mode.VERIFYING)
+        rig.frame()                                           # the first is confirmed
+        self.assertEqual(len(rig.clicks()), 2)
+        self.assertEqual(len(rig.requests), 1)                # no new model request between
+
+    def test_listed_commands_after_an_unseen_effect_are_dropped(self):
+        rig = Rig()
+        started(rig, "Click background")
+        rig.say('{"reply": "", "commands": ["click 10 10", "click 320 180"], "done": false}')
+        rig.frame()
+        rig.fire("effect")                                    # nothing changed
+        rig.frame()
+        self.assertEqual(len(rig.clicks()), 1)                # the model is asked again instead
+        self.assertEqual(len(rig.requests), 2)
+
+    def test_done_field_finishes_after_the_commands_or_at_once(self):
+        rig = Rig()
+        started(rig)
+        rig.say('{"reply": "Focused it.", "commands": ["click 320 180"], "done": true}')
+        self.assertEqual(rig.ctl.mode, Mode.VERIFYING)
+        rig.frame()
+        self.assertEqual((rig.ctl.mode, rig.notes[-1].kind), (Mode.IDLE, "done"))
+        self.assertEqual(len(rig.requests), 1)
+
+        rig = Rig()
+        started(rig, "Hello")
+        rig.say('{"reply": "Hi!", "commands": [], "done": true}')
+        self.assertEqual((rig.ctl.mode, rig.notes[-1].kind, rig.notes[-1].text),
+                         (Mode.IDLE, "done", "Hi!"))
+        self.assertEqual(rig.clicks(), [])
+
+    def test_more_commands_than_allowed_are_cut_and_planned_again(self):
+        rig = Rig(max_commands_per_reply=1)
+        started(rig)
+        rig.say('{"reply": "", "commands": ["click 320 180", "click 10 10"], "done": true}')
+        rig.frame()
+        self.assertEqual(len(rig.clicks()), 1)
+        self.assertIsNot(rig.ctl.mode, Mode.IDLE)             # done did not apply to a cut list
+
+    def test_the_model_sees_the_screen_three_times_after_an_action(self):
+        rig = Rig(after_frames=3, after_frame_gap_ms=350, conversation=True)
+        started(rig)
+        rig.say('{"reply": "", "commands": ["click 320 180"], "done": false}')
+        rig.frame()                                           # first view: the effect is seen
+        self.assertEqual((rig.ctl.mode, len(rig.requests)), (Mode.READY, 1))
+        rig.frame(advance_ms=50)                              # too soon to count as a view
+        self.assertEqual(len(rig.requests), 1)
+        refreshes = rig.refreshes
+        rig.fire("observe")                                   # a still screen is asked for
+        self.assertEqual(rig.refreshes, refreshes + 1)
+        rig.frame()                                           # second view
+        self.assertEqual(len(rig.requests), 1)
+        rig.fire("observe")
+        current = rig.frame()                                 # third view: now it decides
+        self.assertEqual(len(rig.requests), 2)
+        turns = rig.requests[-1].prompt.turns
+        views = [t for t in turns[-3:]]
+        self.assertTrue(all(t.role == "user" and t.frame is not None for t in views))
+        self.assertTrue(views[0].text.startswith("AFTER your last action"))
+        self.assertTrue(views[1].text.startswith("AFTER your last action"))
+        self.assertIn(f"frame {current.id}", views[2].text)
+        full = current.geometry.model_wh
+        for small in views[:2]:                               # glances are half size
+            self.assertEqual(small.frame.geometry.model_wh, (full[0] // 2, full[1] // 2))
+            self.assertLess(small.frame.id, 0)
+        self.assertEqual(views[2].frame.geometry.model_wh, full)
+
+    def test_listed_commands_run_without_waiting_for_extra_views(self):
+        rig = Rig(after_frames=3)
+        started(rig)
+        rig.say('{"reply": "", "commands": ["click 320 180", "click 10 10"], "done": false}')
+        rig.frame()
+        self.assertEqual(len(rig.clicks()), 2)                # no model call, so no views needed
+
+    def test_forgiving_mode_reads_the_object_however_it_is_dressed(self):
+        from starlight.core.commands import CommandParser
+        from starlight.core.records import Click, Delta, Done
+        for text in ('{"Reply": "Go.", "Command": ["click 5 6"], "Done": false}',
+                     'Sure! {"reply": "Go.", "commands": ["click(5, 6)"], "done": false}',
+                     '```json\n{"reply": "Go.", "commands": [{"type": "click", "x": 5, "y": 6}]}\n```',
+                     '{\n "reply": "Go.",\n "commands": "click 5 6",\n "confidence": 0.9\n}'):
+            parser = CommandParser((100, 100), ("click", "done"), lenient=True, reply_format="json")
+            command = parser.feed(Delta("s", 0, "r", 0, text, True, "stop"))
+            self.assertEqual((command, parser.reply_text), (Click(5, 6), "Go."), text)
+        parser = CommandParser((100, 100), ("click", "done"), lenient=True, reply_format="json")
+        self.assertEqual(parser.feed(Delta("s", 0, "r", 0, '{"reply": "Hi!", "commands": [], '
+                                           '"done": true}', True, "stop")), Done("Hi!"))
+
     def test_the_prompt_asks_for_the_structure(self):
         system = Rig().ctl.context.system
-        self.assertIn('{"kind": "command", "command": "click 320 180"}', system)
-        self.assertIn('{"kind": "response", "response":', system)
-        self.assertNotIn('{"command"', Rig(reply_format="line").ctl.context.system)
+        self.assertIn('{"reply": "Opening Safari.", "commands": ["click 320 180"], "done": false}',
+                      system)
+        self.assertNotIn("done \"TEXT\"", system)             # done is a field here
+        self.assertNotIn('"commands"', Rig(reply_format="line").ctl.context.system)
 
     def test_malformed_objects_fail_closed_and_are_explained(self):
-        for reply, reason in (('{"command": "click 320 180", "response": "ok"}',
-                               "need_command_or_response"),
-                              ('{"note": "hi"}', "need_command_or_response"),
-                              ('{"response": ""}', "bad_response"),
+        for reply, reason in (('{"note": "hi"}', "need_reply_or_commands"),
+                              ('{"reply": "", "commands": [], "done": false}',
+                               "need_reply_or_commands"),
+                              ('{"reply": 5, "commands": []}', "bad_reply"),
+                              ('{"reply": "ok", "commands": ["click 320 180", "rm -rf /"]}',
+                               "unknown_verb"),
                               ('{"command": 5}', "bad_command_value"),
                               ('{"command": "rm -rf /"}', "unknown_verb"),
                               ('{"command": "click 320', "bad_json"),

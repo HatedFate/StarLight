@@ -31,10 +31,9 @@ enum Store {
 
     static func loadSettings() -> AgentSettings {
         guard let data = UserDefaults.standard.data(forKey: settingsKey),
-              var settings = try? JSONDecoder().decode(AgentSettings.self, from: data)
+              let settings = try? JSONDecoder().decode(AgentSettings.self, from: data)
         else { return AgentSettings() }
-        settings.execute = false               // never start armed
-        return settings
+        return settings                        // the real-input switch is remembered
     }
 
     static func save(_ settings: AgentSettings) {

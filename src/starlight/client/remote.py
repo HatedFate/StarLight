@@ -29,7 +29,7 @@ from ..core.metrics import Metrics
 from ..core.records import Action, Frame, Mode, Receipt, ReceiptStatus
 from ..protocol import (PROTOCOL_VERSION, ProtocolError, decode, encode, frame_to_wire,
                         require_websockets)
-from ..runtime import took_over
+from ..runtime import took_over, undo_chord
 from ..safety.gate import Gate
 
 MAX_MESSAGE_BYTES = 64 * 1024 * 1024
@@ -130,6 +130,10 @@ class RemoteSession:
     def resume(self) -> None:
         self._watch_from = time.monotonic()
         self._send("resume", revision=self.gate.revision)
+
+    def undo(self, count: int = 1) -> None:
+        self._watch_from = time.monotonic()
+        self._send("undo", count=count, chord=undo_chord(), revision=self.gate.revision)
 
     def approve(self) -> None:
         self.gate.approve_next()                 # approval is decided here, not on the server

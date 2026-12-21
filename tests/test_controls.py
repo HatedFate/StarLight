@@ -107,18 +107,18 @@ class GrammarTests(unittest.TestCase):
 
 
 class ReplySchemaTests(unittest.TestCase):
-    def test_schema_allows_only_enabled_commands_and_puts_kind_first(self):
+    def test_schema_allows_only_enabled_commands_and_puts_reply_first(self):
         import re
         from starlight.core.commands import reply_schema
-        schema = reply_schema(("click", "type", "press", "wait", "done"))
-        act, talk = schema["anyOf"]
-        self.assertEqual(list(act["properties"]), ["kind", "command"])
-        self.assertEqual(list(talk["properties"]), ["kind", "response"])
-        self.assertEqual(act["properties"]["kind"], {"const": "command"})
-        pattern = re.compile(act["properties"]["command"]["pattern"])
+        schema = reply_schema(("click", "type", "press", "wait", "done"), max_commands=2)
+        self.assertEqual(list(schema["properties"]), ["reply", "commands", "done"])
+        self.assertEqual(schema["required"], ["reply", "commands", "done"])
+        self.assertFalse(schema["additionalProperties"])
+        self.assertEqual(schema["properties"]["commands"]["maxItems"], 2)
+        pattern = re.compile(schema["properties"]["commands"]["items"]["pattern"])
+        self.assertFalse(pattern.match('done "ok"'))         # done is a field, not a command
         for good in ("click 40 80", "click 40 80 right", "click 40 80 x2", 'type "MIT"',
-                     'type "say \\"hi\\""', "press ctrl+l", "press enter", "wait 250",
-                     'done "ok"'):
+                     'type "say \\"hi\\""', "press ctrl+l", "press enter", "wait 250"):
             self.assertTrue(pattern.match(good), good)
             self.assertIsNotNone(parse(good), good)          # and the parser agrees
         for bad in ("drag 1 2 3 4", "scroll 1 2 0 5", "click 40", "click 40 80 left 1",
@@ -134,7 +134,7 @@ class ReplySchemaTests(unittest.TestCase):
         self.assertNotIn("response_format", ModelClient(None, Config()).build_payload(request))
         payload = ModelClient(None, Config(constrain_output=True)).build_payload(request)
         self.assertEqual(payload["response_format"]["type"], "json_schema")
-        self.assertIn("anyOf", payload["response_format"]["json_schema"]["schema"])
+        self.assertIn("commands", payload["response_format"]["json_schema"]["schema"]["properties"])
         line = ModelClient(None, Config(constrain_output=True, reply_format="line"))
         self.assertNotIn("response_format", line.build_payload(request))
 
@@ -287,7 +287,7 @@ class CommandFlowTests(unittest.TestCase):
         self.confirmed(rig, f"double {GO[0]} {GO[1]}")
 
     def test_right_click_with_no_visible_effect_is_unknown(self):
-        rig = full_rig()
+        rig = full_rig(pause_on_unknown=True)
         ready(rig)
         rig.say(f"click {GO[0]} {GO[1]} right\n")
         self.assertEqual(rig.desk.inputs()[0]["button"], "right")
@@ -369,7 +369,7 @@ class CommandFlowTests(unittest.TestCase):
         self.assertEqual(rig.desk.search.value, "")
 
     def test_lost_acknowledgment_after_typing_pauses_without_retry(self):
-        rig = full_rig()
+        rig = full_rig(pause_on_unknown=True)
         ready(rig)
         act(rig, f"click {SEARCH[0]} {SEARCH[1]}")
         rig.desk.lose_next_ack = True
@@ -515,6 +515,44 @@ class CommandFlowTests(unittest.TestCase):
             rig.say(line + "\n")
             self.assertEqual(rig.ctl.pause_reason, "dry_run", line)
             self.assertEqual(rig.desk.inputs(), [], line)
+
+    def test_undo_reverses_the_last_actions_newest_first_and_says_what_it_could_not(self):
+        from starlight.brain.events import Undo
+        rig = full_rig()
+        ready(rig)
+        act(rig, f"click {SEARCH[0]} {SEARCH[1]}")
+        act(rig, 'type "MIT"')
+        act(rig, "scroll 320 180 0 240")
+        if rig.ctl.mode is Mode.VERIFYING:
+            rig.fire("effect")
+        before = len(rig.desk.inputs())
+        requests = len(rig.requests)
+        rig.send(Undo(3, "ctrl+z"))
+        for _ in range(6):                                    # each step: frame, then its effect
+            rig.frame()
+            if rig.ctl.mode is Mode.VERIFYING:
+                rig.fire("effect")
+        sent = rig.desk.inputs()[before:]
+        self.assertEqual([e["type"] for e in sent], ["scroll", "press"])   # newest first
+        self.assertEqual(rig.ctl.mode, Mode.IDLE)
+        self.assertEqual(len(rig.requests), requests)         # the model was not asked
+        note = rig.notes[-1]
+        self.assertEqual(note.kind, "undo")
+        self.assertIn("Undid 2 of the last 3 actions", note.text)
+        self.assertIn(f"click {SEARCH[0]} {SEARCH[1]}", note.text)
+        self.assertNotIn("MIT", note.text)
+
+        rig.send(Undo(1, "ctrl+z"))                           # nothing is undone twice
+        self.assertEqual(rig.notes[-1].text, "Nothing to undo.")
+        self.assertEqual(len(rig.desk.inputs()), before + 2)
+
+    def test_undo_is_recognised_in_what_the_user_types(self):
+        from starlight.runtime import undo_request
+        for text, count in (("undo", 1), ("Undo 3", 3), ("/undo", 1), ("undo last 2", 2),
+                            ("undo the last 4 actions", 4), (" undo 1 action ", 1)):
+            self.assertEqual(undo_request(text), count, text)
+        for text in ("undo my last email", "please undo", "redo", "undo -1", "undo 2 files"):
+            self.assertIsNone(undo_request(text), text)
 
     def test_prompt_advertises_only_enabled_commands(self):
         system = Rig(enabled_commands=("click", "scroll", "done")).ctl.context.system

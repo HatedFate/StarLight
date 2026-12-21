@@ -31,7 +31,8 @@ _MOVE = re.compile(f"move {_N} {_N}")
 # The count is written x2, but models often write a bare 2 ("click 40 80 left 1"): both
 # are accepted.
 _CLICK = re.compile(f"click {_N} {_N}(?: (left|right|middle))?(?: x?([1-3]))?")
-_PARTIAL_RESPONSE = re.compile(r'\{\s*"response"\s*:\s*"', re.IGNORECASE)
+_PARTIAL_RESPONSE = re.compile(r'\{\s*(?:"kind"\s*:\s*"[a-z]*"\s*,\s*)?"(?:response|reply)"\s*:\s*"',
+                               re.IGNORECASE)
 _CALL = re.compile(r"([A-Za-z_]+)\s*\((.*)\)")
 _DOUBLE = re.compile(f"double {_N} {_N}")
 _DRAG = re.compile(f"drag {_N} {_N} {_N} {_N}")
@@ -60,13 +61,17 @@ def parse_line(line: str, image_wh: tuple[int, int], enabled: tuple[str, ...]) -
     return CommandParser(image_wh, enabled)._parse(line)
 
 
-def reply_schema(enabled: tuple[str, ...], max_response_chars: int = 600) -> dict:
-    """JSON schema for one reply, for servers that can constrain output to a schema.
+def reply_schema(enabled: tuple[str, ...], max_response_chars: int = 600,
+                 max_commands: int = 3) -> dict:
+    """JSON schema for one reply, for servers that can constrain output to a schema:
 
-    `kind` comes first, so the model decides whether it is acting or talking before it
-    writes anything else. The command is one line of the grammar, limited to the enabled
-    commands by a pattern. The parser still checks everything: this only keeps the model
-    from producing a reply that could not be valid."""
+        {"reply": "...", "commands": ["click 320 180", ...], "done": false}
+
+    `reply` comes first, so the model says what it is about to do before it commits to
+    commands. Each command is one line of the grammar, limited to the enabled commands
+    by a pattern. `done` is a field here, not a command. The parser still checks
+    everything: this only keeps the model from producing a reply that could not be
+    valid."""
     n, s, text = "(0|[1-9][0-9]{0,3})", "-?(0|[1-9][0-9]{0,3})", '"([^"\\\\]|\\\\.){1,300}"'
     forms = {
         "move": f"move {n} {n}",
@@ -85,15 +90,15 @@ def reply_schema(enabled: tuple[str, ...], max_response_chars: int = 600) -> dic
         "wait": "wait [1-9][0-9]{0,3}",
         "done": f"done {text}",
     }
-    pattern = "^(" + "|".join(forms[name] for name in enabled if name in forms) + ")$"
-    act = {"type": "object", "additionalProperties": False, "required": ["kind", "command"],
-           "properties": {"kind": {"const": "command"},
-                          "command": {"type": "string", "pattern": pattern}}}
-    talk = {"type": "object", "additionalProperties": False, "required": ["kind", "response"],
-            "properties": {"kind": {"const": "response"},
-                           "response": {"type": "string", "minLength": 1,
-                                        "maxLength": max_response_chars}}}
-    return {"anyOf": [act, talk]}
+    pattern = "^(" + "|".join(forms[name] for name in enabled
+                              if name in forms and name != "done") + ")$"
+    return {"type": "object", "additionalProperties": False,
+            "required": ["reply", "commands", "done"],
+            "properties": {
+                "reply": {"type": "string", "maxLength": max_response_chars},
+                "commands": {"type": "array", "maxItems": max_commands,
+                             "items": {"type": "string", "pattern": pattern}},
+                "done": {"type": "boolean"}}}
 
 
 def command_enabled(command: "Command", enabled: tuple[str, ...]) -> bool:
@@ -115,7 +120,8 @@ def command_enabled(command: "Command", enabled: tuple[str, ...]) -> bool:
 class CommandParser:
     def __init__(self, image_wh: tuple[int, int], enabled: tuple[str, ...],
                  max_bytes: int = 1024, *, coordinate_space: str = "pixel",
-                 lenient: bool = False, reply_format: str = "line") -> None:
+                 lenient: bool = False, reply_format: str = "line",
+                 max_commands: int = 3) -> None:
         """coordinate_space "pixel": coordinates are pixels of the submitted image.
         "norm1000": the model answers on a 0-1000 grid, which is scaled to the image here.
         lenient: skip blank lines and code-fence lines before the command and ignore
@@ -126,6 +132,9 @@ class CommandParser:
         self.coordinate_space = coordinate_space
         self.lenient = lenient
         self.reply_format = reply_format
+        self.max_commands = max(1, max_commands)
+        self.reply_text = ""                      # what the model said alongside its commands
+        self.queued: tuple[Command, ...] = ()     # its commands after the first, in order
         self.closed = False
         self.accepted_line: str | None = None     # the model's own text for the command
         self.rejected_line: str | None = None     # what it wrote, when that was not a command
@@ -153,6 +162,13 @@ class CommandParser:
                 self._buffer = rest                   # preamble line: keep looking
                 continue
             break
+        if self.reply_format == "json" and self.lenient:
+            # Words before the object ("Sure! {...}") are dropped, unless the line is a
+            # plain command, which may itself contain a brace (type "{").
+            start = self._buffer.find("{")
+            lead = self._buffer[:start].split()
+            if start > 0 and not (lead and lead[0].lower() in VERBS):
+                self._buffer = self._buffer[start:]
         if self.reply_format == "json" and self._buffer.lstrip().startswith("{"):
             return self._feed_object(delta)
         if not newline and not delta.final:
@@ -168,8 +184,14 @@ class CommandParser:
 
     # ---- structured replies ---------------------------------------------
     def _feed_object(self, delta: Delta) -> Command | None:
-        """The reply is a JSON object: {"command": "..."} to act, {"response": "..."} to
-        talk. It may span lines, so it is complete when it parses, not at a newline."""
+        """The reply is one JSON object:
+
+            {"reply": "...", "commands": ["click 320 180", ...], "done": false}
+
+        Returns the first thing to do: the first command, or Say when there are none, or
+        Done. The remaining commands are left in `queued` and the words in `reply_text`.
+        The older {"kind": ..., "command" | "response": ...} form is still read. The
+        object may span lines, so it is complete when it parses, not at a newline."""
         text = self._buffer.lstrip()
         if len(text.encode("utf-8")) > self.max_bytes:
             self.closed = True
@@ -197,23 +219,40 @@ class CommandParser:
         if not isinstance(reply, dict):
             raise ParseError("bad_json")
         keys = {str(key).lower(): value for key, value in reply.items()}
-        keys.pop("kind", None)                        # says which of the two follows
-        if ("command" in keys) == ("response" in keys):
-            raise ParseError("need_command_or_response")
-        if "response" in keys:
-            words = keys["response"]
-            if not isinstance(words, str) or not words.strip():
-                raise ParseError("bad_response")
-            command: Command = Say(words.strip())
-        else:
-            line = keys["command"]
+        words = keys.get("reply", keys.get("response", ""))
+        if words is None:
+            words = ""
+        if not isinstance(words, str):
+            raise ParseError("bad_reply")
+        words = words.strip()
+        lines = keys.get("commands", keys.get("command"))
+        if lines is None:
+            lines = []
+        elif not isinstance(lines, list):
+            lines = [lines]                           # one command, not in a list
+        finished = keys.get("done") is True
+        if not lines and not words and not finished:
+            raise ParseError("need_reply_or_commands")
+        if len(lines) > self.max_commands:            # the rest is planned again later
+            lines, finished = lines[:self.max_commands], False
+        commands: list[Command] = []
+        for line in lines:
             if isinstance(line, dict) and self.lenient:
                 line = self._from_fields(line)
             if not isinstance(line, str):
                 raise ParseError("bad_command_value")
-            command = self._parse(self._closest(line) if self.lenient else line)
+            commands.append(self._parse(self._closest(line) if self.lenient else line))
+            if isinstance(commands[-1], Done):        # nothing runs after done
+                finished = False
+                break
+        if finished:
+            commands.append(Done(words or "done"))
+        if not commands:
+            commands.append(Say(words))
+        self.reply_text = "" if isinstance(commands[0], (Say, Done)) else words
+        self.queued = tuple(commands[1:])
         self.accepted_line, self.rejected_line = text[:end], None
-        return command
+        return commands[0]
 
     @staticmethod
     def _partial_string(body: str) -> str:

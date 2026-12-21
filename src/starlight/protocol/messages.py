@@ -29,6 +29,7 @@ _FIELDS: dict[str, dict[str, type | tuple]] = {
     "correct": {"text": str, "revision": int},
     "stop": {"reason": str, "revision": int},
     "resume": {"revision": int},
+    "undo": {"count": int, "chord": str, "revision": int},
     "receipt": {"action_id": str, "status": str, "sent_ns": (int, type(None)),
                 "reason": (str, type(None)), "revision": int},
     "command": {"action_id": str, "request_id": str, "revision": int, "frame_id": int,

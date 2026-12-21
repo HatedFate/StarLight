@@ -21,6 +21,7 @@ from ..bootstrap import connect, make_desktop, remote_session, session_config
 from ..core.config import Config
 from ..notices import format_notice, pause_hint
 from ..options import Options
+from ..runtime import undo_request
 from ..core.records import Mode
 
 SOURCES = ("server", "endpoint", "provider", "launch")
@@ -169,7 +170,10 @@ class Session:
             runtime = self._runtime
             if runtime is None:
                 return
-            if runtime.mode in (Mode.IDLE, Mode.CLOSED):
+            count = undo_request(text)
+            if count is not None:                   # "undo" or "undo 3": not a task
+                runtime.undo(count)
+            elif runtime.mode in (Mode.IDLE, Mode.CLOSED):
                 runtime.instruct(text, history)
             elif runtime.mode is Mode.PAUSED:
                 runtime.correct(text)

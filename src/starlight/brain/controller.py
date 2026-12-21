@@ -18,10 +18,11 @@ from .context import ContextBuilder, ContextOverflow, Snapshot
 from .conversation import Conversation
 from .events import (CancelRequest, Close, Correction, DeltaEvent, Dispatch, FrameEvent,
                      Instruction, Notify, ReceiptEvent, RequestRefresh, Resume, SetTimer,
-                     StartRequest, Stop, StreamFailed, TimerEvent)
+                     StartRequest, Stop, StreamFailed, TimerEvent, Undo)
+from .undo import inverse
 from ..safety.gate import Gate
 from ..capture.memory import FrameMemory
-from ..capture.imaging import distinct
+from ..capture.imaging import distinct, glance
 from ..core.records import (Action, Done, Frame, Mode, Receipt, ReceiptStatus, Request, Say, Scroll, Wait,
                       render)
 from ..act.verify import UnknownElement, check_effect, expected_effect
@@ -63,6 +64,20 @@ class Controller:
         self.pending_action: Action | None = None   # at most one unverified action
         self.pending_frame: Frame | None = None
         self.pending_receipt: Receipt | None = None
+        # Commands the model listed after the first one in its reply. Each is sent only
+        # once the one before it is confirmed; anything else empties the list.
+        self._queue: list = []
+        self._queue_request: Request | None = None
+        self._queue_waiting = False                 # its next command needs a fresh frame
+        # Views of the screen after the last action, oldest first, for the next request.
+        self._after: list[Frame] = []
+        self._after_sent_ns = 0
+        self._observe_token: str | None = None
+        # Undo: the commands that were sent, newest last, and a reversal in progress.
+        self._sent_commands: list = []
+        self._undo_plan: list = []
+        self._undoing = False
+        self._undo_report: tuple[int, list[str]] = (0, [])
 
         self.fresh_after_ns = 0                     # a decision needs a frame captured after this
         self.retries_used = 0
@@ -100,6 +115,8 @@ class Controller:
             return self._on_instruction(Instruction(ev.text))
         self.gate.revoke()                          # invalidate before any network I/O
         effects = self._drop_active()
+        self._queue = []                            # planned before the correction
+        self._undo_plan, self._undoing = [], False
         if self.goal is None:                       # paused with no task: this is the task
             self.goal, self.timeline, self._told = ev.text, [], -1
         else:
@@ -112,6 +129,59 @@ class Controller:
             return effects
         self._wait_token = None
         return effects + self._enter_ready()
+
+    def _on_undo(self, ev: Undo) -> list:
+        """Reverse the last commands that were sent, newest first. Whatever the session
+        was doing ends; afterwards it is idle and waits for the user."""
+        taken = self._sent_commands[-max(1, min(ev.count, 50)):]
+        if not taken:
+            return [Notify("undo", {"count": 0}, "Nothing to undo.")]
+        plan, skipped = [], []
+        for command in reversed(taken):
+            steps = inverse(command, ev.chord)
+            if steps is None:
+                skipped.append(render(command))
+            else:
+                plan += steps
+        self.gate.revoke()                          # whatever is in flight is void
+        effects = self._drop_active()
+        self._queue = []
+        self._clear_pending()
+        self._wait_token = None
+        if self.mode is Mode.PAUSED:
+            self.gate.unblock()
+            self.pause_reason = None
+        del self._sent_commands[-len(taken):]
+        self.goal = None
+        self._undo_report = (len(taken), skipped)
+        if not plan:
+            return effects + self._finish_undo()
+        self._undo_plan = plan
+        self.mode = Mode.READY                      # the first step needs a fresh frame
+        self.fresh_after_ns = self.clock.now()
+        self._settle_thumb = None
+        return effects + [RequestRefresh()]
+
+    def _start_undo(self, frame: Frame) -> list:
+        plan, self._undo_plan = self._undo_plan, []
+        self._undoing = True
+        self._queue = plan
+        self._queue_request = Request(self.session_id, self.revision, str(uuid.uuid4()),
+                                      frame.id, None, self.clock.now())
+        return self._next_queued(frame)
+
+    def _finish_undo(self, complete: bool = True) -> list:
+        count, skipped = self._undo_report
+        self._undoing, self._undo_plan, self._queue = False, [], []
+        self.gate.expect(None)
+        self.goal = None
+        self.mode = Mode.IDLE
+        done = count - len(skipped)
+        text = (f"Undid {done} of the last {count} action{'s' if count != 1 else ''}."
+                if complete else "Undo stopped before it finished.")
+        if skipped:
+            text += " No way to reverse: " + "; ".join(skipped) + "."
+        return [Notify("undo", {"count": done}, text)]
 
     def _on_stop(self, ev: Stop) -> list:
         effects = self._pause(ev.reason)
@@ -154,6 +224,15 @@ class Controller:
     def _on_frame(self, ev: FrameEvent) -> list:
         frame = ev.frame
         if self.mode is Mode.READY and frame.capture_start_ns >= self.fresh_after_ns:
+            if self._undo_plan:
+                return self._start_undo(frame)
+            if self._queue_waiting and self._queue:
+                self._queue_waiting = False
+                return self._next_queued(frame)
+            if self._after and len(self._after) < self.cfg.after_frames:
+                self._after.append(frame)           # one more look before deciding
+                if len(self._after) < self.cfg.after_frames:
+                    return self._observe_again(frame)
             if self._settling(frame):
                 return []                           # still changing: decide on a later frame
             return self._start_request(frame)
@@ -162,10 +241,21 @@ class Controller:
         return []                                   # routine frame: the latest slot has it
 
     def _enter_ready(self) -> list:
+        if self._undoing:                           # a reversal step failed: stop there
+            return self._finish_undo(complete=False)
+        self._queue, self._queue_waiting = [], False   # the model decides again from here
+        self._after = []
         self.mode = Mode.READY
         self.fresh_after_ns = self.clock.now()
         self._settle_thumb = None
         return [RequestRefresh()]
+
+    def _observe_again(self, frame: Frame) -> list:
+        """Ask for the next view of the screen, one gap after `frame`."""
+        gap = int(self.cfg.after_frame_gap_ms * 1e6)
+        self.fresh_after_ns = frame.capture_start_ns + gap
+        self._observe_token = self._token("observe")
+        return [SetTimer("observe", self._observe_token, self.clock.now() + gap)]
 
     def _settling(self, frame: Frame) -> bool:
         """With settle_max_ms set, a decision waits for two consecutive frames that look
@@ -185,15 +275,22 @@ class Controller:
             history = tuple(f for f in self.memory.search(self._instruction(),
                                                           self.cfg.retrieval_k, now)
                             if f.id != frame.id)
+        earlier, self._after = [f for f in self._after if f.id != frame.id], []
+        glances = tuple(
+            (f"AFTER your last action, {max(0, (f.capture_start_ns - self._after_sent_ns)) // 1_000_000} "
+             f"ms later (small view of frame {f.id}: judge the result, take no coordinates "
+             "from it)", glance(f, self.cfg.after_glance_scale))
+            for f in earlier[-(self.cfg.after_frames - 1):]) if earlier else ()
         try:
             if self.conversation is not None:
                 lines = [f"TASK: {' '.join(self.goal.split())}"] if self._told < 0 else []
                 lines += [f"{kind.upper()}: {' '.join(text.split())}"
                           for kind, text in self.timeline[max(0, self._told):]]
                 prompt = self.conversation.add_user(lines, frame, goal=self.goal,
-                                                    timeline=self.timeline)
+                                                    timeline=self.timeline, glances=glances)
                 self._told = len(self.timeline)
             else:
+                history += tuple(small for _, small in glances)
                 prompt = self.context.build(
                     Snapshot(self.goal, tuple(self.timeline), frame, history, now))
         except ContextOverflow:
@@ -205,7 +302,8 @@ class Controller:
                                     self.cfg.parser_max_bytes,
                                     coordinate_space=self.cfg.coordinate_space,
                                     lenient=self.cfg.parser_lenient,
-                                    reply_format=self.cfg.reply_format)
+                                    reply_format=self.cfg.reply_format,
+                                    max_commands=self.cfg.max_commands_per_reply)
         self.mode = Mode.GENERATING
         self.gate.expect(request.key)
         if self.metrics is not None:
@@ -229,8 +327,8 @@ class Controller:
             self.timeline.append(("note", f"your reply {json.dumps(wrote)} was not a valid "
                                           f"reply ({error}). " + (
                                               'Reply with exactly one JSON object, for example: '
-                                              '{"kind": "command", "command": "click 320 180"} '
-                                              'or {"kind": "response", "response": "..."}'
+                                              '{"reply": "Clicking it.", "commands": '
+                                              '["click 320 180"], "done": false}'
                                               if self.cfg.reply_format == "json" else
                                               "Reply with exactly one command line in the "
                                               "listed form, for example: click 320 180")))
@@ -241,9 +339,31 @@ class Controller:
         if self.conversation is not None:
             self.conversation.add_assistant(self.parser.accepted_line or "")
         effects: list = [CancelRequest(request.request_id)]   # close the stream; one line is enough
+        said, queued = self.parser.reply_text, list(self.parser.queued)
         self.active = self.active_frame = self.parser = None
         self.retries_used = 0
+        if said:                                    # words that came with commands
+            effects.append(Notify("say", {"request_id": request.request_id}, said))
+        self._queue, self._queue_request = queued, request
+        return effects + self._run(command, request, frame)
 
+    def _queue_on_next_frame(self) -> list:
+        """Carry on with the listed commands once a frame newer than now has arrived."""
+        self._queue_waiting = True
+        self.mode = Mode.READY
+        self.fresh_after_ns = self.clock.now()
+        self._settle_thumb = None
+        return [RequestRefresh()]
+
+    def _next_queued(self, frame: Frame) -> list:
+        """The next command of the model's last reply, decided against `frame`."""
+        command, request = self._queue.pop(0), self._queue_request
+        self.gate.expect(request.key)
+        return self._run(command, request, frame)
+
+    def _run(self, command, request: Request, frame: Frame) -> list:
+        """Carry out one parsed command of `request`'s reply."""
+        effects: list = []
         if isinstance(command, Say):
             # The model is talking, not acting. Show it and hand the turn back to the user.
             self.gate.expect(None)
@@ -323,6 +443,9 @@ class Controller:
                 self.metrics.sample("capture_to_dispatch_ns",
                                     receipt.sent_ns - self.pending_frame.capture_start_ns)
             effects: list = [Notify("sent", ids)]
+            if not self._undoing:
+                self._sent_commands.append(action.command)
+                del self._sent_commands[:-50]
             if self.mode is Mode.PAUSED:
                 return effects                      # reconciled on resume
             self.mode = Mode.VERIFYING
@@ -330,7 +453,7 @@ class Controller:
 
         if receipt.status is ReceiptStatus.UNKNOWN:
             self.pending_receipt = receipt          # kept for reconciliation; never replayed
-            return self._pause("unknown_outcome", [Notify("unknown", ids)])
+            return self._unknown_outcome([Notify("unknown", ids)])
 
         # Nothing reached the OS.
         self.receipts.append(receipt)
@@ -371,8 +494,17 @@ class Controller:
         self.timeline.append(("action", f"{render(action.command, True)} -> confirmed"))
         effects = [Notify("confirmed", {"action_id": action.action_id, "frame_id": frame.id})]
         self._clear_pending()
+        if self._queue:
+            return effects + self._next_queued(frame)   # the rest of the same reply
+        if self._undoing:
+            return effects + self._finish_undo()
         self.mode = Mode.READY
         self.fresh_after_ns = receipt.sent_ns
+        if self.cfg.after_frames > 1:
+            # Let the model watch the result for a moment before it decides again.
+            self._after, self._after_sent_ns = [frame], receipt.sent_ns
+            self._settle_thumb = None
+            return effects + self._observe_again(frame)
         if self.cfg.settle_max_ms > 0:
             self._settle_thumb = frame.thumbnail      # decide once the screen stops changing
             return effects
@@ -387,10 +519,22 @@ class Controller:
         elif ev.name == "wait":
             if self.mode is Mode.WAITING and ev.token == self._wait_token:
                 self._wait_token = None
+                if self._queue:
+                    return self._queue_on_next_frame()
                 return self._enter_ready()
+        elif ev.name == "observe":
+            if self.mode is Mode.READY and ev.token == self._observe_token and self._after:
+                return [RequestRefresh()]           # a still screen sends no frame unasked
         elif ev.name == "effect":
             if self.mode is Mode.VERIFYING and ev.token == self._effect_token:
                 action, receipt = self.pending_action, self.pending_receipt
+                if self._undoing:
+                    # A reversal often shows nothing (the text was already gone): go on.
+                    self.receipts.append(replace(receipt, reason="no_visible_change"))
+                    self._clear_pending()
+                    if self._queue:
+                        return self._queue_on_next_frame()
+                    return self._finish_undo()
                 if isinstance(action.command, Scroll):
                     # A scroll at the end of a page changes nothing and is safe to have sent.
                     self.receipts.append(replace(receipt, reason="no_visible_change"))
@@ -401,7 +545,7 @@ class Controller:
                 self.pending_receipt = replace(self.pending_receipt,
                                                status=ReceiptStatus.UNKNOWN,
                                                reason="effect_timeout")
-                return self._pause("unknown_outcome")
+                return self._unknown_outcome([])
         return []
 
     # ---- helpers ------------------------------------------------------
@@ -415,6 +559,9 @@ class Controller:
         self.gate.revoke()
         self.gate.block()
         out += self._drop_active()
+        self._queue = []
+        self._after = []
+        self._undo_plan, self._undoing = [], False
         self.mode = Mode.PAUSED
         self.pause_reason = reason
         self._wait_token = self._effect_token = None
@@ -427,6 +574,18 @@ class Controller:
         self.active = self.active_frame = self.parser = None
         self.gate.expect(None)
         return effects
+
+    def _unknown_outcome(self, effects: list) -> list:
+        """An action whose effect was not seen. By default the session carries on: the
+        model is told, looks at the screen again and decides. The action is never
+        replayed here. With `pause_on_unknown` it pauses for the user instead."""
+        if self.cfg.pause_on_unknown:
+            return self._pause("unknown_outcome", effects)
+        self.timeline.append(("note", f"{render(self.pending_action.command, True)} -> outcome "
+                                      "unknown; check the screen before repeating it"))
+        self.receipts.append(self.pending_receipt)
+        self._clear_pending()
+        return effects + self._enter_ready()
 
     def _clear_pending(self) -> None:
         self.pending_action = self.pending_frame = self.pending_receipt = None
@@ -442,6 +601,6 @@ class Controller:
 
     _HANDLERS = {
         Instruction: _on_instruction, Correction: _on_correction, Stop: _on_stop,
-        Resume: _on_resume, Close: _on_close, FrameEvent: _on_frame, DeltaEvent: _on_delta,
+        Resume: _on_resume, Undo: _on_undo, Close: _on_close, FrameEvent: _on_frame, DeltaEvent: _on_delta,
         StreamFailed: _on_stream_failed, ReceiptEvent: _on_receipt, TimerEvent: _on_timer,
     }

@@ -30,9 +30,11 @@ class Conversation:
         self.system = system_prompt(config.enabled_commands,
                                     coordinate_space=config.coordinate_space,
                                     open_targets=config.open_allowlist,
-                                    reply_format=config.reply_format)
+                                    reply_format=config.reply_format,
+                                    max_commands=config.max_commands_per_reply)
         self.turns: list[Turn] = []
         self._unanswered: list[str] = []    # the text lines of the last, unanswered user turn
+        self._glances = 0                   # AFTER turns that precede the unanswered turn
         self.rebases = 0
 
     # ---- size ---------------------------------------------------------
@@ -48,8 +50,11 @@ class Conversation:
 
     # ---- growth -------------------------------------------------------
     def add_user(self, lines: list[str], frame: Frame, *, goal: str,
-                 timeline: list[tuple[str, str]]) -> Prompt:
+                 timeline: list[tuple[str, str]],
+                 glances: tuple[tuple[str, Frame], ...] = ()) -> Prompt:
         """Add the next user turn (new text lines, then the frame) and return the prompt.
+        `glances` are (label, small frame) pairs shown before it: the screen shortly
+        after the last action.
 
         `goal` and `timeline` are the whole task so far; they are only used if the
         conversation has to be rebased. Raises ContextOverflow if even a fresh
@@ -57,7 +62,13 @@ class Conversation:
         if self.turns and self.turns[-1].role == "user":
             self.turns.pop()               # an unanswered turn (a retry): replace it,
             lines = [*self._unanswered, *lines]      # keeping what it said
+            if not glances:                # and the views that came with it
+                kept = self.turns[len(self.turns) - self._glances:] if self._glances else []
+                glances = tuple((turn.text, turn.frame) for turn in kept)
+            del self.turns[len(self.turns) - self._glances:]
         self._unanswered = list(lines)
+        self._glances = len(glances)
+        self.turns += [Turn("user", label, small) for label, small in glances]
         self.turns.append(Turn("user", "\n".join([*lines, current_label(frame)]), frame))
         limit = self.cfg.context_window * self.cfg.conversation_rebase_fraction
         if self.tokens() > limit and len(self.turns) > 1:
@@ -88,6 +99,7 @@ class Conversation:
                               frame))
         self.turns = turns
         self._unanswered = summary
+        self._glances = 0
         self.rebases += 1
 
     def reset(self) -> None:

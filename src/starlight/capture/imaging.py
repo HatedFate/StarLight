@@ -171,3 +171,19 @@ def region_diff(a: Image, b: Image, bbox: BBox) -> float:
             total += sum(abs(p - q) for p, q in zip(seg_a, seg_b))
         count += hi - lo
     return total / (255 * count)
+
+
+def glance(frame, scale: float):
+    """A small copy of a frame, for showing the model how the screen looked at one
+    moment without the cost of a full image. It gets a negative id, so it is never
+    mistaken for the frame coordinates are taken from."""
+    from dataclasses import replace
+    width, height = frame.image.wh
+    channels = frame.image.channels
+    small = (max(1, int(width * scale)), max(1, int(height * scale)))
+    order = (0, 1, 2) if channels >= 3 else (0, 0, 0)
+    pixels = resize_nearest(frame.image.pixels, (width, height), width * channels, channels,
+                            order, small)
+    return replace(frame, id=-frame.id, image=Image(small, 3, pixels),
+                   geometry=replace(frame.geometry, model_wh=small), ui_map=(),
+                   encoded=None, encoded_mime="")
