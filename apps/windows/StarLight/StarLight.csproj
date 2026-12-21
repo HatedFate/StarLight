@@ -12,6 +12,9 @@
     <!-- Unpackaged: a plain .exe, no MSIX. -->
     <WindowsPackageType>None</WindowsPackageType>
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <!-- Lets `dotnet build` make the resource index itself; without it the build
+         looks for Visual Studio's packaging tasks and fails (MSB4062). -->
+    <EnableMsixTooling>true</EnableMsixTooling>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
