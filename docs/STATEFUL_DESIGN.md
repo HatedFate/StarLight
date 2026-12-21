@@ -102,6 +102,7 @@ One WebSocket per desktop session. Text messages are JSON; frames are binary
 | PC → server | `hello` | protocol version, token, display size, enabled commands |
 | PC → server | `frame` | frame id, capture time, window id, image |
 | PC → server | `instruct`, `correct`, `stop`, `resume`, `approve` | text where relevant; current revision |
+| PC → server | `undo` | how many sent commands to reverse; the desktop's undo shortcut |
 | PC → server | `receipt` | action id, outcome (sent, rejected + reason, unknown) |
 | server → PC | `welcome` | session id, accepted settings |
 | server → PC | `command` | action id, revision, the frame id it was decided on, the command line |
@@ -173,7 +174,9 @@ D9 is not implemented yet (see section 8).
 | D4 | What frames are uploaded | Only frames that differ from the last one sent, plus one every 2 s, plus any the server asks for. JPEG quality 70, long edge 1280, at most 4 a second. | Keeps upload small. JPEG needs Pillow on the PC, which becomes required for remote mode. |
 | D5 | Frames kept in the model's context | The 3 most recent, plus the text history of every action | More frames give the model more memory and fill the context faster. |
 | D6 | When to start a fresh model session | When the context passes 70% of the model's limit | Seeded with the task, a text summary and the latest frames. One slower step each time. |
-| D7 | Commands per model reply | One, verified before the next (as today) | Batches (click then type) are faster and riskier. Proposed as a later, separate change. |
+| D7 | Commands per model reply | Up to 3 (`max_commands_per_reply`), each sent only after the one before it was seen to take effect; the rest are dropped otherwise. Changed on 20 December 2026 from "one". | Fewer model calls on easy sequences. Later commands use coordinates chosen before the screen changed, so the prompt asks for a list only when that does not matter. |
+| D16 | What the model sees after an action | 3 views about 350 ms apart: two at half size, then the full current frame | Lets the model compare the result with its intent. Costs about 0.7 s and roughly half as many image tokens again per step. |
+| D17 | An action whose effect is not seen | The model is told and looks again; no pause, no replay | Pausing stopped the loop after one action. Nothing yet limits repeats. |
 | D8 | Where an action is verified | Server, from the frames that follow. The PC's gate still does the before-input check locally. | Keeps the logic in one place; costs one frame upload per action. |
 | D9 | Disconnect | PC pauses immediately. Server keeps the session 60 s for a reconnect, then discards it. | |
 | D10 | Sessions per server | One at a time; a second client is refused | Simplest and safest for GPU memory. Multi-user is a later change. |
@@ -213,14 +216,19 @@ real WebSocket, against a scripted model):
 - **Connection check for the model behind the server.** The app's check confirms
   the StarLight server accepts a session, not that its model answers.
 
+**Run for real since (20 December 2026):** sessions against Qwen3-VL-8B on vLLM
+on a B200 node, through the server and an SSH tunnel, from the macOS app with
+real input switched on. vLLM accepts the `session_id` and image `uuid` fields
+and the reply schema. That check found that quoted text made `type` impossible
+under the schema; text is now written bare.
+
 **Still unproven:**
 
-- Nothing has run against a real vLLM server or model. Whether vLLM's cache
-  really holds a growing conversation with images, and how much time that saves,
-  can only be measured on a real node (`cached_tokens` with
+- No full task has been run on a real desktop with command lists, the three
+  after-action views or undo. They are tested against the fake desktop only.
+- How much of each request vLLM serves from its cache, and how much time that
+  saves, is unmeasured (`cached_tokens` is available with
   `--enable-prompt-tokens-details`).
-- The `session_id` and image `uuid` fields sent to vLLM come from its
-  documentation; a server that rejects unknown fields would need them removed.
 - The PC's and the server's clocks are aligned once, at connect, with an error of
   about one network delay. The before-input freshness check uses the PC's clock
   only, so safety does not depend on it.
