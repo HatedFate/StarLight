@@ -234,28 +234,118 @@ While it runs, type a task, or `fix <text>`, `stop`, `resume`, `approve`,
 `undo [N]`, `quit`. Touching the mouse or keyboard during a task pauses it (takeover);
 `resume` continues.
 
-## Replies and commands
+## Replies and actions
 
-The model answers with one JSON object:
+The model answers with one JSON object. Each action is a typed object:
 
 ```
-{"reply": "Opening Safari.", "commands": ["press cmd+space", "type Safari", "press enter"], "done": false}
+{"reply": "Opening Safari.",
+ "actions": [{"action": "press", "keys": "cmd+space"},
+             {"action": "type", "text": "Safari"},
+             {"action": "press", "keys": "enter"}],
+ "done": false}
 ```
 
-- `reply`: a short sentence for the user. It is shown even when commands follow.
-- `commands`: up to `max_commands_per_reply` (3) commands, run in order; `[]`
-  when the model is only talking. Each is sent only after the one before it was
-  seen to take effect; otherwise the rest are dropped and the model is asked
-  again.
-- `done`: true when the task is complete once these commands have run.
+- `reply`: a short sentence for the user. It is shown even when actions follow.
+- `actions`: up to `max_commands_per_reply` (3), run in order; `[]` when the
+  model is only talking. Each is sent only after the one before it was seen to
+  take effect; otherwise the rest are dropped and the model is asked again.
+- `done`: true when the task is complete once these actions have run.
 
-With `--server` the schema of this object is sent with every request
-(`response_format: json_schema`), so vLLM can only produce valid replies.
-Inside a reply, text is written bare (`type Safari`, `open Safari`): quotes
-inside a JSON string cannot be matched by a constrained decoder. So under the
-schema the model cannot type a double quote or a backslash. The parser still
-reads the quoted form, the older `{"kind": ...}` form, and the line form below
-(`"reply_format": "line"`).
+The actions and their fields are defined once, in `ACTIONS` in
+`core/commands.py`. That table makes the JSON schema sent to the model, the
+help text in the prompt, and the check of what comes back. With `--server` the
+schema goes with every request (`response_format: json_schema`), so vLLM can
+only produce valid replies. Text is an ordinary JSON string, so quotes and
+backslashes can be typed.
+
+| Action | Fields |
+|---|---|
+| `move`, `double` | `x`, `y` |
+| `click` | `x`, `y`, optional `button` (left, right, middle) and `count` (1 to 3) |
+| `drag` | `x`, `y`, `x2`, `y2` |
+| `scroll` | `x`, `y`, `dx`, `dy` |
+| `type` | `text` |
+| `press` | `keys`, such as `cmd+shift+t` |
+| `hold`, `release` | `key` (a modifier) |
+| `press_element` | `element`: the number of a listed target |
+| `open` | `target` |
+| `wait` | `ms` |
+
+Each action is turned into one line of the command grammar below, which is what
+is checked, sent to the PC and shown to people. Older reply forms are still
+read: `"commands"` holding command lines, `{"kind": ...}`, and one command line
+with no JSON (`"reply_format": "line"`).
+
+## Commands you type yourself
+
+Some requests need no model. When no task is running, these run at once through
+the same gate, are checked the same way, and can be undone:
+
+- A line of the command grammar: `press cmd+t`, `type hello world`,
+  `click 500 300` (coordinates are screen points), `open Safari`.
+- Plain phrases: `scroll down`, `scroll up 3`, `next tab`, `previous tab`,
+  `new tab`, `close tab`, `new window`, `copy`, `paste`, `cut`, `select all`,
+  `save`, `find`, `reload`, `redo`, `page down`, `page up`, `escape`.
+- `again` repeats the last one. `undo [N]` reverses the last N.
+
+Anything else is a task for the model. `open` followed by more than three
+words, or by words such as "my" or "the", is treated as a task. `type` types
+everything after it, exactly as written. A command you type yourself is not
+held to the list of enabled commands or to the open list, which limit the
+model; blocked shortcuts and the screen checks still apply. In a session with a
+server the command still makes a round trip to it (no model call), because the
+server keeps the record of what was done.
+
+## Targets: finding what can be clicked
+
+On a desktop that supports it (macOS today), each frame captured during a task
+comes with a numbered list of things that can be clicked:
+
+- **Controls from the accessibility tree**: the frontmost window's buttons,
+  links, fields, checkboxes and menus, its menu bar, and the Dock. Needs the
+  Accessibility permission; without it this part is empty.
+- **Recognised text** (Apple's Vision framework, fast mode): short pieces of
+  text that no control already covers. This is what describes web pages and
+  apps without accessibility support.
+
+The model sees up to `max_targets` (40) of them as `#N kind "label" X Y` and
+can answer `{"action": "press_element", "element": N}`. Three things use the
+list:
+
+1. **By number.** A target chosen by number becomes a click at its centre.
+2. **Snapping.** A click by coordinates that lands on, or within `snap_px` (10)
+   of, a small listed target is moved to that target's centre.
+3. **Second look.** A click by coordinates that matches no listed target gets a
+   magnified second look (stateful sessions only): the model is shown the third
+   of the screen around the point, enlarged twice, and places the click again.
+   One short extra request per such click; `--no-zoom` on the server turns it
+   off. If the model says the target is not there, nothing is sent and it is
+   asked again.
+
+The list is a hint for aiming, not a check. The gate still compares the pixels
+around the target with the newest frame before any click.
+
+## Smooth input
+
+With `smooth_input` (on by default) input is sent at a pace a person can follow:
+
+- The pointer travels to its target instead of jumping: slow at both ends, quick
+  in the middle, along a slightly bowed path, in 0.1 to 0.35 s depending on the
+  distance.
+- A click is a short visible press. A drag moves in a straight, unhurried line.
+- Text is typed a character at a time with a slightly uneven rhythm and a longer
+  beat after a word. Long text goes in larger pieces, so any text takes under a
+  second.
+- A scroll arrives in several ticks that shrink, so the page glides to a stop.
+
+Every figure is capped because input is sent on the session's own thread: a stop
+waits for the action in progress, at most about a second. The pointer travel
+needs to know where the pointer is, which only the macOS adapter reports today;
+on Windows and Linux the pointer still jumps, while typing and scrolling are
+smooth. `"smooth_input": false` in a config file turns it off.
+
+## The command grammar
 
 The commands follow Freefall's grammar. Coordinates refer to the CURRENT image.
 
@@ -309,6 +399,8 @@ open "target"           done "summary"
 3. Later frames replace the latest slot. They never restart generation.
 4. The parser accepts one reply object (or, in line mode, the first complete
    line). Anything else fails the request, which is retried once.
+   A click is first aimed: by a listed target, by snapping, or by a magnified
+   second look (see Targets).
 5. The gate rechecks revision, window, modal, geometry and target against the
    newest frame, applies the local rules (allowlist, blocked chords, approval),
    then sends the input once.

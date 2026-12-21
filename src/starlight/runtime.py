@@ -11,6 +11,7 @@ build a backlog.
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import sys
 import time
@@ -26,11 +27,76 @@ from .act.desktop import Desktop
 from .brain.events import (CancelRequest, Close, Correction, DeltaEvent, Dispatch, FrameEvent,
                      Instruction, Notify, ReceiptEvent, RequestRefresh, Resume, SetTimer,
                      StartRequest, Stop, StreamFailed, TimerEvent, Undo)
+from .brain.events import Direct
+from .core.commands import ALL_COMMANDS, ParseError, parse_line
 from .safety.gate import Gate
 from .capture.memory import FrameMemory
 from .core.metrics import EventLog, Metrics
 from .providers.model import ModelClient, Transport
 from .core.records import Mode
+
+
+class Instant:
+    """Requests that need no model: a line of the command grammar, or one of a few plain
+    phrases. `match` returns the command lines to run, or None when the text is a task
+    for the model. Coordinates in typed lines are screen points."""
+
+    def __init__(self, platform: str | None = None) -> None:
+        mod = "cmd" if (platform or sys.platform) == "darwin" else "ctrl"
+        self.last: tuple[str, ...] | None = None
+        self.phrases = {
+            "next tab": "press ctrl+tab", "previous tab": "press ctrl+shift+tab",
+            "new tab": f"press {mod}+t", "close tab": f"press {mod}+w",
+            "new window": f"press {mod}+n", "copy": f"press {mod}+c",
+            "paste": f"press {mod}+v", "cut": f"press {mod}+x",
+            "select all": f"press {mod}+a", "save": f"press {mod}+s",
+            "find": f"press {mod}+f", "reload": f"press {mod}+r",
+            "refresh": f"press {mod}+r", "redo": f"press {mod}+shift+z",
+            "page down": "press pagedown", "page up": "press pageup",
+            "escape": "press esc",
+        }
+
+    _NOT_A_NAME = frozenset("a an the my your our this that and then to in on for with from "
+                            "last latest new next first it".split())
+    _SCROLL = re.compile(r"scroll (up|down|left|right)(?: (\d{1,2}))?")
+
+    def match(self, text: str) -> tuple[str, ...] | None:
+        words = " ".join(text.split())
+        key = words.casefold().rstrip(".!")
+        lines: tuple[str, ...] | None = None
+        scroll = self._SCROLL.fullmatch(key)
+        if key in ("again", "repeat", "do it again"):
+            lines = self.last
+            if lines is None:
+                return None
+        elif key in self.phrases:
+            lines = (self.phrases[key],)
+        elif scroll:
+            step = 480 * int(scroll[2] or 1)
+            dx, dy = {"up": (0, -step), "down": (0, step), "left": (-step, 0),
+                      "right": (step, 0)}[scroll[1]]
+            lines = (f"centre:scroll {dx} {dy}",)
+        else:
+            verb, _, rest = words.partition(" ")
+            verb = verb.lower()
+            if verb == "open" and rest and not rest.startswith('"'):
+                # "open Safari" is a command; "open my last email and reply" is a task.
+                names = rest.split()
+                if len(names) > 3 or {name.casefold() for name in names} & self._NOT_A_NAME:
+                    return None
+            if verb in ("type", "open") and rest and not rest.startswith('"'):
+                words = f"{verb} {json.dumps(rest)}"         # bare text, as people type it
+            else:
+                words = f"{verb} {rest}".strip()
+            if verb in ("done", "wait", "focus") or "#" in words.split('"')[0]:
+                return None
+            try:
+                parse_line(words, (1 << 20, 1 << 20), ALL_COMMANDS)
+            except ParseError:
+                return None
+            lines = (words,)
+        self.last = lines
+        return lines
 
 
 def undo_chord() -> str:
@@ -299,6 +365,12 @@ class Runtime(SessionLoop):
     def correct(self, text: str) -> None:
         self._user_spoke()
         self.post(Correction(text))
+
+    def direct(self, lines: tuple[str, ...]) -> None:
+        """Run commands the user typed, without the model."""
+        self._user_spoke()
+        self.gate.trust(lines)
+        self.post(Direct(tuple(lines)))
 
     def undo(self, count: int = 1) -> None:
         """Reverse the last `count` commands that were sent."""

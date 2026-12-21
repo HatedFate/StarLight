@@ -187,3 +187,28 @@ def glance(frame, scale: float):
     return replace(frame, id=-frame.id, image=Image(small, 3, pixels),
                    geometry=replace(frame.geometry, model_wh=small), ui_map=(),
                    encoded=None, encoded_mime="")
+
+
+def magnify(frame, x: int, y: int, fraction: float, scale: int):
+    """A magnified copy of the part of a frame around a point: (frame, (left, top)).
+    The copy is `fraction` of the frame's width and height, enlarged `scale` times, and
+    has its own negative id. A point (zx, zy) in it is (left + zx // scale,
+    top + zy // scale) in the frame."""
+    from dataclasses import replace
+    width, height = frame.image.wh
+    channels = frame.image.channels
+    cw, ch = max(8, int(width * fraction)), max(8, int(height * fraction))
+    left = min(max(0, x - cw // 2), max(0, width - cw))
+    top = min(max(0, y - ch // 2), max(0, height - ch))
+    cw, ch = min(cw, width - left), min(ch, height - top)
+    row = width * channels
+    crop = b"".join(frame.image.pixels[(top + r) * row + left * channels:
+                                       (top + r) * row + (left + cw) * channels]
+                    for r in range(ch))
+    order = (0, 1, 2) if channels >= 3 else (0, 0, 0)
+    big = (cw * scale, ch * scale)
+    pixels = resize_nearest(crop, (cw, ch), cw * channels, channels, order, big)
+    zoomed = replace(frame, id=-(frame.id + 1_000_000_000), image=Image(big, 3, pixels),
+                     geometry=replace(frame.geometry, model_wh=big), ui_map=(),
+                     encoded=None, encoded_mime="")
+    return zoomed, (left, top)

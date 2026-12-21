@@ -21,7 +21,7 @@ import subprocess
 import sys
 import tempfile
 
-from ...core.records import Geometry, Image, Observation
+from ...core.records import Geometry, Image, Observation, UIElement
 from ..desktop import fit_model_size
 from .base import BaseDesktop
 
@@ -258,9 +258,41 @@ class MacDesktop(BaseDesktop):
         try:
             geometry = self._geometry((cg.CGImageGetWidth(image), cg.CGImageGetHeight(image)))
             picture = self.scale_image(image, geometry.model_wh)
-        finally:
+        except BaseException:
             cg.CGImageRelease(image)
+            raise
+        if self._kept_image:                     # the full-size capture stays until the
+            cg.CGImageRelease(self._kept_image)  # next one, for text recognition
+        self._kept_image, self._kept_geometry = image, geometry
         return Observation(picture, self._window_id(), geometry)
+
+    _kept_image = None
+    _kept_geometry: Geometry | None = None
+    _finder = None
+
+    def targets(self, limit: int, ocr: bool = True) -> tuple[UIElement, ...]:
+        """Controls and text on the screen of the last capture, numbered from 1: the
+        frontmost window's controls, its menu bar and the Dock from the accessibility
+        tree, then recognised text they do not cover. See macos_targets.py."""
+        from .macos_targets import MacTargets, merge
+        if self._finder is None:
+            self._finder = MacTargets()
+        geometry = self._kept_geometry
+        if geometry is None:
+            return ()
+        window = self.foreground_window()
+        controls = self._finder.accessibility(window[0] if window else None, geometry, limit)
+        words = self._finder.text(self._kept_image, geometry, limit) if ocr else []
+        return tuple(UIElement(number, role, label, box)
+                     for number, (role, label, box) in enumerate(merge(controls, words, limit), 1))
+
+    def targets_note(self) -> str:
+        """One line for the log on what targets() can see."""
+        from .macos_targets import MacTargets
+        if self._finder is None:
+            self._finder = MacTargets()
+        return ("accessibility tree: readable" if self._finder.trusted() else
+                "accessibility tree: not readable (Accessibility permission); text only")
 
     # ---- input primitives ---------------------------------------------
     def user_idle_s(self) -> float | None:

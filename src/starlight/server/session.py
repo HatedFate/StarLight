@@ -6,6 +6,7 @@ from typing import Callable
 
 from ..brain.events import (Correction, Dispatch, Instruction, Notify, ReceiptEvent, Resume,
                             Stop, Undo)
+from ..brain.events import Direct
 from ..capture.imaging import decode_image
 from ..capture.memory import FrameMemory
 from ..core.clock import Clock
@@ -106,6 +107,8 @@ class ServerSession(SessionLoop):
             self.post(Resume())
         elif kind == "undo":
             self.post(Undo(message["count"], message["chord"]))
+        elif kind == "direct":
+            self.post(Direct(tuple(str(line) for line in message["lines"][:8])))
         elif kind == "receipt":
             try:
                 status = ReceiptStatus(message["status"])

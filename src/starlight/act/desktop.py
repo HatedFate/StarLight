@@ -58,6 +58,14 @@ def model_to_os(geometry: Geometry, x: int, y: int) -> tuple[int, int]:
             geometry.origin_xy[1] + round_half_up(source_y / geometry.pixels_per_os_unit_xy[1]))
 
 
+def os_to_model(geometry: Geometry, x: int, y: int) -> tuple[int, int]:
+    """The model-image pixel that shows an OS point (the opposite of model_to_os)."""
+    source_x = (x - geometry.origin_xy[0]) * geometry.pixels_per_os_unit_xy[0]
+    source_y = (y - geometry.origin_xy[1]) * geometry.pixels_per_os_unit_xy[1]
+    return (round_half_up(source_x * geometry.resize_xy[0]) + geometry.padding[0],
+            round_half_up(source_y * geometry.resize_xy[1]) + geometry.padding[1])
+
+
 def fit_model_size(source_wh: tuple[int, int], max_edge: int) -> tuple[int, int]:
     """The model-image size for a display: aspect ratio kept, long edge at most max_edge,
     never upscaled."""

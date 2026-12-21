@@ -33,12 +33,30 @@ _COMMAND_HELP = {
 }
 
 
-# Inside a JSON reply text is written bare: quotes there would need escaping.
-_BARE_TEXT_HELP = {
-    "type": "type TEXT                type TEXT into the focused field: everything after "
-            "`type ` is typed exactly as written, with no quotes around it",
-    "type_element": "type #N TEXT             type TEXT into text field #N",
-    "open": "open TARGET              open an approved app or location: {targets}",
+# The same actions as typed objects, for JSON replies. The fields match ACTIONS in
+# core/commands.py.
+_ACTION_HELP = {
+    "move": '{"action":"move","x":X,"y":Y}   move the pointer',
+    "click": '{"action":"click","x":X,"y":Y}   click X Y of the CURRENT image; optional '
+             '"button":"right" and "count":2',
+    "double": '{"action":"double","x":X,"y":Y}   double-click',
+    "drag": '{"action":"drag","x":X1,"y":Y1,"x2":X2,"y2":Y2}   press at X1 Y1, move to '
+            'X2 Y2, release',
+    "scroll": '{"action":"scroll","x":X,"y":Y,"dx":DX,"dy":DY}   scroll at X Y; positive '
+              'is right and down',
+    "type": '{"action":"type","text":"TEXT"}   type TEXT into the focused field',
+    "press": '{"action":"press","keys":"KEY+KEY"}   press a key or chord, e.g. enter, '
+             'ctrl+l, cmd+shift+t',
+    "hold": '{"action":"hold","key":"shift"}   hold a modifier key (ctrl, alt, shift, cmd)',
+    "release": '{"action":"release","key":"shift"}   release a held key',
+    "focus": '{"action":"focus","element":N}   focus element #N of the CURRENT list',
+    "press_element": '{"action":"press_element","element":N}   click element #N of the '
+                     'CURRENT list; prefer this to coordinates when the target is listed',
+    "type_element": '{"action":"type_element","element":N,"text":"TEXT"}   type TEXT into '
+                    'text field #N',
+    "open": '{"action":"open","target":"TARGET"}   open an approved app or location: '
+            '{targets}',
+    "wait": '{"action":"wait","ms":MS}   wait 1 to 2000 milliseconds for the screen to change',
 }
 
 
@@ -76,38 +94,43 @@ class Snapshot:
 
 def system_prompt(enabled: tuple[str, ...], *, coordinate_space: str = "pixel",
                   open_targets: tuple[str, ...] = (), reply_format: str = "json",
-                  max_commands: int = 3) -> str:
+                  max_commands: int = 3, listed: bool = False) -> str:
     structured = reply_format == "json"
     if structured:
         enabled = tuple(name for name in enabled if name != "done")   # a field, below
         lines = ["You control one desktop for the user. Every reply is exactly one JSON "
                  "object on one line and nothing else, with these three fields in this "
                  "order:",
-                 '  {"reply": "Opening Safari.", "commands": ["click 320 180"], "done": false}',
+                 '  {"reply": "Opening Safari.", "actions": [{"action": "click", "x": 320, '
+                 '"y": 180}], "done": false}',
                  "reply: one short sentence for the user: what you are doing, an answer, or "
                  "a question.",
-                 f"commands: the desktop commands to run now, in order, at most "
-                 f"{max_commands}. Use [] when no action is needed: a greeting, a question "
-                 "about you or about what is on screen, or something the commands cannot do.",
-                 "done: true when the task will be complete once these commands have run, "
+                 f"actions: what to do on the desktop now, in order, at most "
+                 f"{max_commands}. Use [] when nothing is needed: a greeting, a question "
+                 "about you or about what is on screen, or something the actions cannot do.",
+                 "done: true when the task will be complete once these actions have run, "
                  "or when you are only talking; otherwise false.",
-                 "Each command runs only after the one before it has taken effect; if one "
+                 "Each action runs only after the one before it has taken effect; if one "
                  "does not, the rest are dropped and you are asked again with a new image. "
-                 "List more than one command only when the later ones do not depend on how "
-                 "the screen changes (for example a click on a text field followed by the "
+                 "List more than one only when the later ones do not depend on how the "
+                 "screen changes (for example a click on a text field followed by the "
                  "text for it). Otherwise give one and wait for the next image.",
-                 "Allowed commands:"]
+                 "Allowed actions:"]
     else:
         lines = ["You control one desktop. Reply with exactly one command on one line.",
                  "Allowed commands:"]
     targets = ", ".join(open_targets) or "none configured"
-    help_text = {**_COMMAND_HELP, **_BARE_TEXT_HELP} if structured else _COMMAND_HELP
+    help_text = _ACTION_HELP if structured else _COMMAND_HELP
     lines += [f"  {help_text[name].replace('{targets}', targets)}" for name in enabled]
     lines += ["Coordinates are integers from 0 to 1000 across the CURRENT image: "
               "0 0 is its top left, 1000 1000 its bottom right."
               if coordinate_space == "norm1000" else
               "Coordinates are zero-based integer pixels in the CURRENT image.",
               "Use only CURRENT for targets. HISTORY and AFTER images are context only.",
+              *(["CURRENT may come with a numbered list of controls and text found on the "
+                 "screen, one per line: #N kind \"label\" X Y. When your target is listed, "
+                 "act on it by number; use coordinates only for what is not listed."]
+                if listed else []),
               "After an action you see small AFTER images, then CURRENT. Confirmed only "
               "means the screen changed: first check in them that your last action did "
               "what you intended, and if not, say so and correct it.",
@@ -131,11 +154,20 @@ def task_text(goal: str, timeline, omitted: int = 0) -> str:
     return "\n".join(lines)
 
 
-def current_label(frame: Frame) -> str:
+def current_label(frame: Frame, space: str = "pixel", compact: bool = False) -> str:
+    """The label of the CURRENT image and its list of targets. `compact` gives one short
+    line per target with its centre in the model's coordinate space."""
     width, height = frame.geometry.model_wh
     lines = [f"CURRENT {width}x{height} frame {frame.id}"]
     for el in frame.ui_map:
         x, y, w, h = el.bbox
+        if compact:
+            cx, cy = x + w // 2, y + h // 2
+            if space == "norm1000":
+                cx, cy = cx * 1000 // width, cy * 1000 // height
+            lines.append(f"#{el.id} {el.role} {json.dumps(el.label, ensure_ascii=False)} "
+                         f"{cx} {cy}")
+            continue
         focused = " focused" if el.id == frame.focus_id else ""
         lines.append(f"#{el.id} {el.role} {json.dumps(el.label)} {x} {y} {w} {h}{focused}")
     return "\n".join(lines)
@@ -149,7 +181,8 @@ class ContextBuilder:
                                     coordinate_space=config.coordinate_space,
                                     open_targets=config.open_allowlist,
                                     reply_format=config.reply_format,
-                                    max_commands=config.max_commands_per_reply)
+                                    max_commands=config.max_commands_per_reply,
+                                    listed=config.targets)
 
     def build(self, snap: Snapshot) -> Prompt:
         cfg, count = self.cfg, self.counter
@@ -158,7 +191,8 @@ class ContextBuilder:
             # Ages change on every request, so they go after the HISTORY images, inside the
             # CURRENT label: a changing label in front of an image would alter the prompt
             # prefix and stop the engine reusing that image's KV blocks.
-            head, _, rest = current_label(snap.current).partition("\n")
+            head, _, rest = current_label(snap.current, self.cfg.coordinate_space,
+                                          self.cfg.targets).partition("\n")
             if not frames:
                 return head + ("\n" + rest if rest else "")
             ages = ", ".join(f"frame {f.id} {max(0, snap.now_ns - f.capture_start_ns) / 1e9:.1f}s"

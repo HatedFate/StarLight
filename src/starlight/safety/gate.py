@@ -16,7 +16,7 @@ from ..capture.memory import FrameMemory
 from ..act.verify import center
 from ..core.keys import MODIFIERS, parse_chord
 from ..core.records import (Action, Done, ELEMENT_COMMANDS, Frame, Hold, Open, Press, Receipt,
-                       ReceiptStatus, Release, RequestKey, Say, Type, TypeElement, Wait, points_of)
+                       ReceiptStatus, Release, RequestKey, Say, Type, TypeElement, Wait, points_of, render)
 
 # Returns "allow", "deny" or "ask". "ask" means the user must approve first.
 Permission = Callable[[Action, Frame], str]
@@ -36,6 +36,8 @@ class Gate:
         self.blocked = False
         self.journal: list[tuple[str, ReceiptStatus, int]] = []
         self._expected: RequestKey | None = None
+        self._trusted_lines: set[str] = set()
+        self._trusted_until = 0
         self._seen: set[str] = set()
         self._approved = False
         self._held: set[str] = set()
@@ -66,6 +68,23 @@ class Gate:
     def expect(self, key: RequestKey | None) -> None:
         """Name the one request whose proposal may dispatch."""
         self._expected = key
+
+    def trust(self, lines: tuple[str, ...], ttl_s: float = 10.0) -> None:
+        """The user typed these commands themselves a moment ago. For a short while they
+        are not held to the limits set for the model: the open list and the list of
+        enabled commands. Everything else (blocked shortcuts, the screen checks) applies."""
+        self._trusted_lines = {" ".join(line.split()).casefold() for line in lines}
+        self._trusted_until = self.clock.now() + int(ttl_s * 1e9)
+
+    def trusted(self, command) -> bool:
+        if self.clock.now() > self._trusted_until:
+            return False
+        if isinstance(command, Open):
+            return f"open {command.target}".casefold() in {
+                line.replace('"', "") for line in self._trusted_lines}
+        verb = render(command).split(" ", 1)[0]
+        return any(line.removeprefix("centre:").split(" ", 1)[0] == verb
+                   for line in self._trusted_lines)
 
     def approve_next(self) -> None:
         """The user approved one action that needs confirmation. Used up by the next one."""
@@ -140,7 +159,8 @@ class Gate:
             if len(self._held | {command.key}) > self.cfg.max_held_keys:
                 return "too_many_held_keys"
         elif isinstance(command, Open):
-            if command.target.casefold() not in self._open_allowlist:
+            if (command.target.casefold() not in self._open_allowlist
+                    and not self.trusted(command)):
                 return "open_not_allowed"
         return "allow"
 
@@ -162,7 +182,7 @@ class Gate:
         if isinstance(command, Type):
             # Typing goes wherever the keyboard focus is. With an element list, the focus
             # must be the same input field the model saw. Without one it cannot be checked.
-            if pinned.ui_map:
+            if pinned.ui_map and not self.cfg.targets:
                 then, now_el = pinned.focused(), latest.focused()
                 if (then is None or now_el is None or then.role != "input"
                         or (now_el.role, now_el.label) != (then.role, then.label)):

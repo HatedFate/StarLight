@@ -17,7 +17,7 @@ import struct
 
 from ..core.records import Frame, Geometry, Image, UIElement
 
-PROTOCOL_VERSION = 1
+PROTOCOL_VERSION = 2
 MAX_HEADER_BYTES = 256 * 1024
 
 # type -> required fields and their types
@@ -30,6 +30,7 @@ _FIELDS: dict[str, dict[str, type | tuple]] = {
     "stop": {"reason": str, "revision": int},
     "resume": {"revision": int},
     "undo": {"count": int, "chord": str, "revision": int},
+    "direct": {"lines": list, "revision": int},
     "receipt": {"action_id": str, "status": str, "sent_ns": (int, type(None)),
                 "reason": (str, type(None)), "revision": int},
     "command": {"action_id": str, "request_id": str, "revision": int, "frame_id": int,

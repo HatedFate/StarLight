@@ -38,19 +38,35 @@ def session_config(config: Config, options: Options) -> Config:
     return dataclasses.replace(config, **changes)
 
 
+def with_targets(config: Config, desktop) -> Config:
+    """Turn on the target list for a desktop that can find controls and text on screen,
+    and let the model act on a listed target by its number."""
+    if desktop is None or not hasattr(desktop, "targets"):
+        return config
+    enabled = config.enabled_commands
+    if "press_element" not in enabled:
+        enabled = (*enabled, "press_element")
+    return dataclasses.replace(config, targets=True, enabled_commands=enabled)
+
+
 def make_desktop(name: str, config: Config, execute: bool):
     """The adapter for this OS. Imported only here, so no OS code loads until asked for."""
     if name == "auto":
         name = {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux")
     if name == "windows":
         from .act.adapters.windows import WindowsDesktop
-        return WindowsDesktop(config.model_max_edge)
-    if name == "macos":
+        desktop = WindowsDesktop(config.model_max_edge)
+    elif name == "macos":
         from .act.adapters.macos import MacDesktop
-        return MacDesktop(config.model_max_edge, need_input=execute, ask_permission=True)
-    if name == "linux":
+        desktop = MacDesktop(config.model_max_edge, need_input=execute, ask_permission=True)
+    elif name == "linux":
         from .act.adapters.linux import LinuxDesktop
-        return LinuxDesktop(config.model_max_edge)
+        desktop = LinuxDesktop(config.model_max_edge)
+    else:
+        desktop = None
+    if desktop is not None:
+        desktop.smooth = config.smooth_input
+        return desktop
     raise ValueError(f"unknown desktop {name!r}; choose from {', '.join(DESKTOPS)}")
 
 

@@ -12,20 +12,23 @@ from dataclasses import replace
 from typing import Callable
 
 from ..core.clock import Clock
-from ..core.commands import CommandParser, ParseError
+from ..core.commands import ALL_COMMANDS, CommandParser, ParseError, parse_line
+from ..act.desktop import os_to_model
 from ..core.config import Config
 from .context import ContextBuilder, ContextOverflow, Snapshot
 from .conversation import Conversation
-from .events import (CancelRequest, Close, Correction, DeltaEvent, Dispatch, FrameEvent,
+from .events import (CancelRequest, Close, Correction, DeltaEvent, Direct, Dispatch, FrameEvent,
                      Instruction, Notify, ReceiptEvent, RequestRefresh, Resume, SetTimer,
                      StartRequest, Stop, StreamFailed, TimerEvent, Undo)
 from .undo import inverse
 from ..safety.gate import Gate
 from ..capture.memory import FrameMemory
-from ..capture.imaging import distinct, glance
+from ..capture.imaging import distinct, glance, magnify
+from ..core.records import Prompt, Turn
 from ..core.records import (Action, Done, Frame, Mode, Receipt, ReceiptStatus, Request, Say, Scroll, Wait,
                       render)
-from ..act.verify import UnknownElement, check_effect, expected_effect
+from ..act.verify import UnknownElement, center, check_effect, expected_effect, snap
+from ..core.records import Click, Focus, PressElement, Type, TypeElement
 
 # Called for `done` with the latest frame and the current instruction
 # (the latest correction, or the goal): is the task visibly complete?
@@ -73,11 +76,15 @@ class Controller:
         self._after: list[Frame] = []
         self._after_sent_ns = 0
         self._observe_token: str | None = None
+        self._zoom: dict | None = None              # a second look in progress (see _look_closer)
+        self._aimed = False                         # the last click was placed on a listed target
+        self._said = ""                             # the words of the reply being carried out
         # Undo: the commands that were sent, newest last, and a reversal in progress.
         self._sent_commands: list = []
         self._undo_plan: list = []
         self._undoing = False
         self._undo_report: tuple[int, list[str]] = (0, [])
+        self._plan_kind = "undo"                    # "undo", or "direct" for typed commands
 
         self.fresh_after_ns = 0                     # a decision needs a frame captured after this
         self.retries_used = 0
@@ -154,6 +161,7 @@ class Controller:
         del self._sent_commands[-len(taken):]
         self.goal = None
         self._undo_report = (len(taken), skipped)
+        self._plan_kind = "undo"
         if not plan:
             return effects + self._finish_undo()
         self._undo_plan = plan
@@ -162,20 +170,69 @@ class Controller:
         self._settle_thumb = None
         return effects + [RequestRefresh()]
 
+    def _on_direct(self, ev: Direct) -> list:
+        """Commands the user typed, run without the model: through the same gate, checked
+        the same way, and remembered for undo. Only when no task is running."""
+        if self.mode not in (Mode.IDLE, Mode.PAUSED) or not ev.lines:
+            return [Notify("direct", {"count": 0}, "Busy with a task. Stop it first.")]
+        self.gate.revoke()
+        effects = self._drop_active()
+        self._queue = []
+        self._clear_pending()
+        if self.mode is Mode.PAUSED:
+            self.gate.unblock()
+            self.pause_reason = None
+        self.goal = None
+        self._plan_kind = "direct"
+        self._undo_report = (len(ev.lines), [])
+        self._undo_plan = list(ev.lines)            # made into commands on the first frame
+        self.mode = Mode.READY
+        self.fresh_after_ns = self.clock.now()
+        self._settle_thumb = None
+        return effects + [RequestRefresh()]
+
+    def _typed_command(self, line: str, frame: Frame):
+        """One typed line as a command against `frame`. Coordinates are screen points."""
+        width, height = frame.geometry.model_wh
+        if line.startswith("centre:scroll "):
+            dx, dy = (int(part) for part in line.split()[1:3])
+            return Scroll(width // 2, height // 2, dx, dy)
+        command = parse_line(line, (1 << 20, 1 << 20), ALL_COMMANDS)
+        points = {"x": "y", "x2": "y2"}
+        for kx, ky in points.items():
+            if hasattr(command, kx):
+                mx, my = os_to_model(frame.geometry, getattr(command, kx), getattr(command, ky))
+                if not (0 <= mx < width and 0 <= my < height):
+                    raise ParseError("outside_screen")
+                command = replace(command, **{kx: mx, ky: my})
+        return command
+
     def _start_undo(self, frame: Frame) -> list:
         plan, self._undo_plan = self._undo_plan, []
+        if self._plan_kind == "direct":
+            try:
+                plan = [self._typed_command(line, frame) for line in plan]
+            except (ParseError, ValueError) as error:
+                self._undo_report = (0, [])
+                self._undoing = True
+                return self._finish_undo(complete=False, why=str(error))
+            self._undo_report = (len(plan), [render(command) for command in plan])
         self._undoing = True
         self._queue = plan
         self._queue_request = Request(self.session_id, self.revision, str(uuid.uuid4()),
                                       frame.id, None, self.clock.now())
         return self._next_queued(frame)
 
-    def _finish_undo(self, complete: bool = True) -> list:
+    def _finish_undo(self, complete: bool = True, why: str = "") -> list:
         count, skipped = self._undo_report
         self._undoing, self._undo_plan, self._queue = False, [], []
         self.gate.expect(None)
         self.goal = None
         self.mode = Mode.IDLE
+        if self._plan_kind == "direct":
+            text = ("Done: " + "; ".join(skipped) if complete else
+                    "Could not do that" + (f" ({why})" if why else "") + ".")
+            return [Notify("direct", {"count": count if complete else 0}, text)]
         done = count - len(skipped)
         text = (f"Undid {done} of the last {count} action{'s' if count != 1 else ''}."
                 if complete else "Undo stopped before it finished.")
@@ -319,6 +376,8 @@ class Controller:
         if (self.mode is not Mode.GENERATING or self.active is None
                 or ev.delta.key != self.active.key):
             return []                               # late or superseded
+        if self._zoom is not None:
+            return self._on_zoom_delta(ev)
         try:
             command = self.parser.feed(ev.delta)
         except ParseError as error:
@@ -327,8 +386,9 @@ class Controller:
             self.timeline.append(("note", f"your reply {json.dumps(wrote)} was not a valid "
                                           f"reply ({error}). " + (
                                               'Reply with exactly one JSON object, for example: '
-                                              '{"reply": "Clicking it.", "commands": '
-                                              '["click 320 180"], "done": false}'
+                                              '{"reply": "Clicking it.", "actions": '
+                                              '[{"action": "click", "x": 320, "y": 180}], '
+                                              '"done": false}'
                                               if self.cfg.reply_format == "json" else
                                               "Reply with exactly one command line in the "
                                               "listed form, for example: click 320 180")))
@@ -344,7 +404,7 @@ class Controller:
         self.retries_used = 0
         if said:                                    # words that came with commands
             effects.append(Notify("say", {"request_id": request.request_id}, said))
-        self._queue, self._queue_request = queued, request
+        self._queue, self._queue_request, self._said = queued, request, said
         return effects + self._run(command, request, frame)
 
     def _queue_on_next_frame(self) -> list:
@@ -354,6 +414,121 @@ class Controller:
         self.fresh_after_ns = self.clock.now()
         self._settle_thumb = None
         return [RequestRefresh()]
+
+    def _aim(self, command, frame: Frame):
+        """Turn a target chosen by number into a plain click at its centre, and move a
+        click that is on or just beside a small listed target to that target's centre.
+        The list is a hint for aiming; the gate's pixel check is what guards the click."""
+        if isinstance(command, (PressElement, Focus, TypeElement)):
+            element = next((e for e in frame.ui_map if e.id == command.element_id), None)
+            if element is None:
+                raise UnknownElement(command.element_id)
+            if isinstance(command, TypeElement):       # click the field, then type
+                self._queue.insert(0, Type(command.text))
+            self._aimed = True
+            return Click(*center(element))
+        if isinstance(command, Click) and self.cfg.snap_px > 0 and frame.ui_map:
+            x, y = snap(frame, command.x, command.y, self.cfg.snap_px)
+            self._aimed = (x, y) != (command.x, command.y)
+            return replace(command, x=x, y=y)
+        return command
+
+    # ---- the zoomed second look ----------------------------------------
+    _ZOOM_SCHEMA = {"type": "object", "additionalProperties": False,
+                    "required": ["found", "x", "y"],
+                    "properties": {"found": {"type": "boolean"}, "x": {"type": "integer"},
+                                   "y": {"type": "integer"}}}
+
+    def _look_closer(self, command: Click, request: Request, frame: Frame, said: str) -> list:
+        """Before a click aimed by coordinates alone, show the model a magnified view of
+        the area around the point and let it place the click again. A general model is
+        often a few dozen pixels off on a full screen and much better on a close-up.
+        The exchange is a one-off request: it is not added to the conversation."""
+        scale = self.cfg.zoom_scale
+        zoomed, (left, top) = magnify(frame, command.x, command.y, self.cfg.zoom_fraction, scale)
+        zw, zh = zoomed.geometry.model_wh
+        norm = self.cfg.coordinate_space == "norm1000"
+        px, py = (command.x - left) * scale, (command.y - top) * scale
+        if norm:
+            px, py = px * 1000 // zw, py * 1000 // zh
+        system = ("You are checking one click before it is made. The image is a magnified "
+                  "part of the screen. Reply with exactly one JSON object and nothing else: "
+                  '{"found": true, "x": X, "y": Y} with the centre of the thing to click, '
+                  "in this image, or {\"found\": false, \"x\": 0, \"y\": 0} if it is not "
+                  "in this image. " + ("Coordinates are integers from 0 to 1000 across this "
+                                       "image." if norm else
+                                       "Coordinates are pixels of this image."))
+        text = (f"TASK: {' '.join((self.goal or '').split())}\n"
+                + (f"INTENT: {' '.join(said.split())}\n" if said else "")
+                + f"The click is planned at {px} {py} in this magnified image.")
+        prompt = Prompt(system, "", (), "", zoomed, 0, 40, (Turn("user", text, zoomed),), None,
+                        self._ZOOM_SCHEMA)
+        look = Request(self.session_id, self.revision, str(uuid.uuid4()), frame.id, prompt,
+                       self.clock.now() + self.cfg.request_deadline_ns)
+        self._zoom = {"command": command, "request": request, "frame": frame, "left": left,
+                      "top": top, "size": (zw, zh), "text": ""}
+        self.active, self.active_frame, self.parser = look, frame, None
+        self.mode = Mode.GENERATING
+        if self.metrics is not None:
+            self.metrics.count("zoom_looks")
+        return [StartRequest(look), SetTimer("request", look.request_id, look.deadline_ns)]
+
+    def _on_zoom_delta(self, ev: DeltaEvent) -> list:
+        zoom = self._zoom
+        zoom["text"] += ev.delta.text
+        try:
+            answer, _ = json.JSONDecoder().raw_decode(zoom["text"].lstrip())
+        except ValueError:
+            if not ev.delta.final:
+                return []
+            return self._zoom_done(zoom["command"])          # unreadable: keep the first aim
+        if not isinstance(answer, dict):
+            return self._zoom_done(zoom["command"])
+        if answer.get("found") is False:
+            command = zoom["command"]
+            effects = [CancelRequest(self.active.request_id)]
+            self.active = self.active_frame = self._zoom = None
+            self.gate.expect(None)
+            self.timeline.append(("note", f"{render(command, True)} -> not sent: in a closer "
+                                          "look the target was not at that spot. Look at "
+                                          "CURRENT again and choose the target anew"))
+            return effects + [Notify("rejected", {"reason": "zoom_not_found"})] \
+                + self._proposal_rejected("zoom_not_found")
+        x, y = answer.get("x"), answer.get("y")
+        if not all(isinstance(v, int) and not isinstance(v, bool) for v in (x, y)):
+            return self._zoom_done(zoom["command"])
+        zw, zh = zoom["size"]
+        if self.cfg.coordinate_space == "norm1000":
+            x, y = x * zw // 1000, y * zh // 1000
+        x, y = min(max(0, x), zw - 1), min(max(0, y), zh - 1)
+        scale = self.cfg.zoom_scale
+        return self._zoom_done(replace(zoom["command"], x=zoom["left"] + x // scale,
+                                       y=zoom["top"] + y // scale))
+
+    def _zoom_done(self, command: Click) -> list:
+        """Send the click, placed by the second look or as first aimed."""
+        zoom, self._zoom = self._zoom, None
+        effects: list = [CancelRequest(self.active.request_id)]
+        self.active = self.active_frame = None
+        first = zoom["command"]
+        if (command.x, command.y) != (first.x, first.y):
+            effects.append(Notify("zoom", {"dx": command.x - first.x, "dy": command.y - first.y}))
+        self.gate.expect(zoom["request"].key)
+        return effects + self._send(command, zoom["request"], zoom["frame"])
+
+    def _send(self, command, request: Request, frame: Frame) -> list:
+        """Hand one command to the gate."""
+        try:
+            effect, region = expected_effect(command, frame, self.cfg.region_px,
+                                             soft=self.cfg.targets)
+        except UnknownElement:
+            self.gate.expect(None)
+            return [Notify("rejected", {"reason": "unknown_element"})] \
+                + self._proposal_rejected("unknown_element")
+        action = Action(request.key, str(uuid.uuid4()), frame.id, command, effect, region)
+        self.pending_action, self.pending_frame = action, frame
+        self.mode = Mode.CHECKING
+        return [Dispatch(action, frame)]
 
     def _next_queued(self, frame: Frame) -> list:
         """The next command of the model's last reply, decided against `frame`."""
@@ -374,16 +549,18 @@ class Controller:
             return effects + [Notify("say", {"request_id": request.request_id}, command.text)]
 
         if not isinstance(command, (Wait, Done)):
+            self._aimed = False
             try:
-                effect, region = expected_effect(command, frame, self.cfg.region_px)
+                if self.cfg.targets:
+                    command = self._aim(command, frame)
             except UnknownElement:
                 self.gate.expect(None)
                 return effects + [Notify("rejected", {"reason": "unknown_element"})] \
                     + self._proposal_rejected("unknown_element")
-            action = Action(request.key, str(uuid.uuid4()), frame.id, command, effect, region)
-            self.pending_action, self.pending_frame = action, frame
-            self.mode = Mode.CHECKING
-            return effects + [Dispatch(action, frame)]
+            if (self.cfg.zoom_look and isinstance(command, Click) and not self._aimed
+                    and self.conversation is not None and not self._undoing):
+                return effects + self._look_closer(command, request, frame, self._said)
+            return effects + self._send(command, request, frame)
 
         self.gate.expect(None)
         if isinstance(command, Wait):
@@ -415,6 +592,8 @@ class Controller:
     def _inference_failed(self, reason: str, wrote: str = "") -> list:
         """No action was sent, so one retry with a fresh snapshot is safe. `wrote` is the
         model's rejected text, shown to the user (never written to the event log)."""
+        if self._zoom is not None:                  # the second look failed: keep the first aim
+            return self._zoom_done(self._zoom["command"])
         effects = self._drop_active()
         if self.metrics is not None:
             self.metrics.count("inference_failures")
@@ -443,7 +622,7 @@ class Controller:
                 self.metrics.sample("capture_to_dispatch_ns",
                                     receipt.sent_ns - self.pending_frame.capture_start_ns)
             effects: list = [Notify("sent", ids)]
-            if not self._undoing:
+            if not self._undoing or self._plan_kind == "direct":
                 self._sent_commands.append(action.command)
                 del self._sent_commands[:-50]
             if self.mode is Mode.PAUSED:
@@ -571,7 +750,7 @@ class Controller:
         effects: list = []
         if self.active is not None:
             effects.append(CancelRequest(self.active.request_id))
-        self.active = self.active_frame = self.parser = None
+        self.active = self.active_frame = self.parser = self._zoom = None
         self.gate.expect(None)
         return effects
 
@@ -601,6 +780,6 @@ class Controller:
 
     _HANDLERS = {
         Instruction: _on_instruction, Correction: _on_correction, Stop: _on_stop,
-        Resume: _on_resume, Undo: _on_undo, Close: _on_close, FrameEvent: _on_frame, DeltaEvent: _on_delta,
+        Resume: _on_resume, Undo: _on_undo, Direct: _on_direct, Close: _on_close, FrameEvent: _on_frame, DeltaEvent: _on_delta,
         StreamFailed: _on_stream_failed, ReceiptEvent: _on_receipt, TimerEvent: _on_timer,
     }

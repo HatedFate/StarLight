@@ -2,6 +2,7 @@
 the gate and the verifier on the simulated desktop."""
 import sys
 import time
+import json
 import unittest
 
 from starlight.act.adapters.base import BaseDesktop
@@ -107,29 +108,61 @@ class GrammarTests(unittest.TestCase):
 
 
 class ReplySchemaTests(unittest.TestCase):
-    def test_schema_allows_only_enabled_commands_and_puts_reply_first(self):
-        import re
-        from starlight.core.commands import reply_schema
+    def test_schema_is_made_of_typed_actions_limited_to_the_enabled_ones(self):
+        from starlight.core.commands import ACTIONS, reply_schema
         schema = reply_schema(("click", "type", "press", "wait", "done"), max_commands=2)
-        self.assertEqual(list(schema["properties"]), ["reply", "commands", "done"])
-        self.assertEqual(schema["required"], ["reply", "commands", "done"])
+        self.assertEqual(list(schema["properties"]), ["reply", "actions", "done"])
+        self.assertEqual(schema["required"], ["reply", "actions", "done"])
         self.assertFalse(schema["additionalProperties"])
-        self.assertEqual(schema["properties"]["commands"]["maxItems"], 2)
-        pattern = re.compile(schema["properties"]["commands"]["items"]["pattern"])
-        self.assertFalse(pattern.match('done "ok"'))         # done is a field, not a command
-        for good in ("click 40 80", "click 40 80 right", "click 40 80 x2", "press ctrl+l",
-                     "press enter", "wait 250"):
-            self.assertTrue(pattern.match(good), good)
-            self.assertIsNotNone(parse(good), good)          # and the parser agrees
-        # Typed text is bare: a quote would have to be escaped inside the JSON string,
-        # which constrained decoders cannot match against a pattern.
-        self.assertTrue(pattern.match("type MIT, Cambridge"))
-        for quoted in ('type "MIT"', "type C:\\temp"):
-            self.assertFalse(pattern.match(quoted), quoted)
+        self.assertEqual(schema["properties"]["actions"]["maxItems"], 2)
+        shapes = schema["properties"]["actions"]["items"]["anyOf"]
+        self.assertEqual([shape["properties"]["action"]["const"] for shape in shapes],
+                         ["click", "type", "press", "wait"])      # done is a field, not an action
+        for shape in shapes:                                  # `action` decides the shape first
+            self.assertEqual(next(iter(shape["properties"])), "action")
+            self.assertEqual(shape["required"][0], "action")
+            self.assertFalse(shape["additionalProperties"])
+        click = shapes[0]
+        self.assertEqual(click["required"], ["action", "x", "y"])     # button and count optional
+        self.assertEqual(set(click["properties"]), {"action", "x", "y", "button", "count"})
+        self.assertEqual(set(ACTIONS), set(ALL_COMMANDS) - {"done"})   # one table covers them all
 
-        for bad in ("drag 1 2 3 4", "scroll 1 2 0 5", "click 40", "click 40 80 left 1",
-                    "rm -rf /", "click 40 80\nclick 1 1", 'open "Safari"', ""):
-            self.assertFalse(pattern.match(bad), bad)
+    def test_typed_actions_are_read_back_as_commands(self):
+        from starlight.core.commands import CommandParser, ParseError
+        from starlight.core.records import (Click, Delta, Drag, Hold, Press, PressElement,
+                                            Scroll, Type, TypeElement, Wait)
+
+        def read(action, **parser):
+            parser = CommandParser((1000, 800), ALL_COMMANDS, reply_format="json", **parser)
+            reply = json.dumps({"reply": "", "actions": [action], "done": False})
+            return parser.feed(Delta("s", 0, "r", 0, reply, True, "stop"))
+
+        for action, command in (
+                ({"action": "click", "x": 40, "y": 80}, Click(40, 80)),
+                ({"action": "click", "x": 40, "y": 80, "button": "right", "count": 2},
+                 Click(40, 80, "right", 2)),
+                ({"action": "double", "x": 40, "y": 80}, Click(40, 80, "left", 2)),
+                ({"action": "drag", "x": 1, "y": 2, "x2": 3, "y2": 4}, Drag(1, 2, 3, 4)),
+                ({"action": "scroll", "x": 5, "y": 6, "dx": 0, "dy": -240}, Scroll(5, 6, 0, -240)),
+                ({"action": "type", "text": 'say "hi" to C:\\temp'}, Type('say "hi" to C:\\temp')),
+                ({"action": "press", "keys": "cmd+shift+t"}, Press(("shift", "cmd", "t"))),
+                ({"action": "hold", "key": "shift"}, Hold("shift")),
+                ({"action": "press_element", "element": 7}, PressElement(7)),
+                ({"action": "type_element", "element": 7, "text": "MIT"}, TypeElement(7, "MIT")),
+                ({"action": "wait", "ms": 250}, Wait(250))):
+            self.assertEqual(read(action), command, action)
+        self.assertEqual(read({"action": "click", "x": 500, "y": 500}, coordinate_space="norm1000"),
+                         Click(500, 400))
+        for bad, reason in (({"action": "teleport", "x": 1}, "unknown_action"),
+                            ({"action": "click", "x": 40}, "bad_click_fields"),
+                            ({"action": "click", "x": "40", "y": 80}, "bad_click_fields"),
+                            ({"action": "click", "x": 40, "y": 80, "force": True}, "bad_click_fields"),
+                            ({"action": "click", "x": 4000, "y": 80}, "click_outside_image"),
+                            ({"action": "type", "text": ""}, "bad_type_arguments"),
+                            ({"action": "press", "keys": "not a key"}, "bad_press_arguments")):
+            with self.assertRaises(ParseError, msg=bad) as caught:
+                read(bad)
+            self.assertEqual(str(caught.exception), reason, bad)
 
     def test_bare_text_in_a_reply_is_typed_as_written(self):
         from starlight.core.commands import CommandParser
@@ -153,7 +186,7 @@ class ReplySchemaTests(unittest.TestCase):
         self.assertNotIn("response_format", ModelClient(None, Config()).build_payload(request))
         payload = ModelClient(None, Config(constrain_output=True)).build_payload(request)
         self.assertEqual(payload["response_format"]["type"], "json_schema")
-        self.assertIn("commands", payload["response_format"]["json_schema"]["schema"]["properties"])
+        self.assertIn("actions", payload["response_format"]["json_schema"]["schema"]["properties"])
         line = ModelClient(None, Config(constrain_output=True, reply_format="line"))
         self.assertNotIn("response_format", line.build_payload(request))
 
@@ -191,6 +224,75 @@ class Recorder(BaseDesktop):
     def _open(self, target):
         self.log.append(("open", target))
         return True
+
+
+class SmoothRecorder(Recorder):
+    """A Recorder that knows where its pointer is and has smooth input on."""
+    smooth = True
+
+    def __init__(self):
+        super().__init__()
+        self.at = (0.0, 0.0)
+        self.slept = 0.0
+
+    def pointer(self):
+        return self.at
+
+    def _sleep(self, seconds):
+        self.slept += seconds
+
+    def _pointer_move(self, x, y):
+        self.at = (float(x), float(y))
+        return super()._pointer_move(x, y)
+
+
+class SmoothInputTests(unittest.TestCase):
+    def test_the_pointer_travels_to_a_click_and_the_press_is_held(self):
+        import math
+        desk = SmoothRecorder()
+        self.assertTrue(desk.send(Click(600, 400), ((600, 400),)))
+        moves = [(e[1], e[2]) for e in desk.log if e[0] == "move"]
+        self.assertGreater(len(moves), 10)                    # a path, not a jump
+        self.assertEqual(moves[-1], (600, 400))               # that ends exactly on the target
+        steps = [math.hypot(bx - ax, by - ay) for (ax, ay), (bx, by) in zip(moves, moves[1:])]
+        self.assertLess(steps[0], max(steps))                 # slow at the start
+        self.assertLess(steps[-1], max(steps))                # and at the end
+        self.assertLess(max(steps), 60)                       # no large hop in between
+        self.assertTrue(any(abs(y - x * 400 / 600) > 2 for x, y in moves[1:-1]))   # bowed
+        self.assertEqual([e[0] for e in desk.log if e[0] in ("down", "up")], ["down", "up"])
+        self.assertLess(desk.slept, 0.6)                      # bounded: a stop must not wait long
+
+    def test_text_is_typed_key_by_key_and_long_text_stays_under_a_second(self):
+        desk = SmoothRecorder()
+        desk.send(Type("Hello, world"), ())
+        typed = [e[1] for e in desk.log]
+        self.assertEqual("".join(typed), "Hello, world")
+        self.assertEqual(len(typed), 12)                      # one key at a time
+        self.assertLess(desk.slept, 0.5)
+
+        desk = SmoothRecorder()
+        text = "long " * 100
+        desk.send(Type(text), ())
+        typed = [e[1] for e in desk.log]
+        self.assertEqual("".join(typed), text)                # nothing lost or reordered
+        self.assertLessEqual(len(typed), 60)
+        self.assertLess(desk.slept, 1.0)
+
+    def test_scroll_arrives_in_shrinking_ticks_that_add_up(self):
+        desk = SmoothRecorder()
+        desk.at = (100.0, 100.0)
+        desk.send(Scroll(0, 0, 0, 480), ((100, 100),))
+        ticks = [e[4] for e in desk.log if e[0] == "wheel"]
+        self.assertEqual(sum(ticks), 480)
+        self.assertGreater(len(ticks), 4)
+        self.assertGreater(ticks[0], ticks[-1])               # eases to a stop
+
+    def test_smooth_is_off_unless_asked_and_needs_a_pointer_position(self):
+        desk = Recorder()                                     # plain: one move, one text event
+        desk.send(Click(600, 400), ((600, 400),))
+        desk.send(Type("Hello"), ())
+        self.assertEqual([e for e in desk.log if e[0] in ("move", "text")],
+                         [("move", 600, 400, None), ("text", "Hello")])
 
 
 class BaseDesktopTests(unittest.TestCase):
@@ -565,6 +667,109 @@ class CommandFlowTests(unittest.TestCase):
         self.assertEqual(rig.notes[-1].text, "Nothing to undo.")
         self.assertEqual(len(rig.desk.inputs()), before + 2)
 
+    def test_typed_commands_run_without_the_model_and_can_be_undone(self):
+        from starlight.brain.events import Direct, Undo
+        rig = full_rig()
+        lines = ("click 640 360", 'type "MIT"')              # screen points, not image pixels
+        rig.gate.trust(lines)
+        rig.send(Direct(lines))
+        for _ in range(6):
+            rig.frame()
+            if rig.ctl.mode is Mode.VERIFYING:
+                rig.fire("effect")
+        sent = rig.desk.inputs()
+        self.assertEqual([e["type"] for e in sent], ["click", "type"])
+        self.assertEqual(rig.desk.search.value, "MIT")       # it landed on the search field
+        self.assertEqual(rig.requests, [])                    # the model was never asked
+        self.assertEqual(rig.ctl.mode, Mode.IDLE)
+        self.assertEqual(rig.notes[-1].kind, "direct")
+        self.assertTrue(rig.notes[-1].text.startswith("Done: click 320 180"))
+        self.assertNotIn("MIT", rig.notes[-1].text)
+
+        rig.send(Undo(1, "ctrl+z"))                           # typed commands are remembered
+        for _ in range(3):
+            rig.frame()
+            if rig.ctl.mode is Mode.VERIFYING:
+                rig.fire("effect")
+        self.assertEqual(rig.desk.inputs()[-1]["type"], "press")
+
+        ready(rig)                                            # refused while a task runs
+        rig.send(Direct(("centre:scroll 0 480",)))
+        self.assertEqual(rig.notes[-1].text, "Busy with a task. Stop it first.")
+        self.assertEqual(rig.ctl.mode, Mode.GENERATING)
+
+    def test_what_counts_as_an_instant_command(self):
+        from starlight.runtime import Instant
+        instant = Instant("darwin")
+        for text, lines in (("scroll down", ("centre:scroll 0 480",)),
+                            ("Scroll up 3", ("centre:scroll 0 -1440",)),
+                            ("press cmd+t", ("press cmd+t",)),
+                            ("new tab", ("press cmd+t",)),
+                            ("type hello world", ('type "hello world"',)),
+                            ("open Safari", ('open "Safari"',)),
+                            ("click 500 300", ("click 500 300",)),
+                            ("again", ("click 500 300",))):
+            self.assertEqual(instant.match(text), lines, text)
+        self.assertEqual(Instant("linux").match("new tab"), ("press ctrl+t",))
+        for task in ("open my last email and reply", "press the blue button", "click the Save button",
+                     "scroll to the bottom of the page", "hello", "done", "press #3"):
+            self.assertIsNone(Instant("darwin").match(task), task)
+        self.assertIsNone(Instant("darwin").match("again"))       # nothing to repeat yet
+
+    def test_a_typed_open_is_not_held_to_the_models_open_list(self):
+        from starlight.core.records import Open
+        rig = full_rig()
+        self.assertEqual(rig.gate._policy(Open("Safari")), "open_not_allowed")
+        rig.gate.trust(('open "Safari"',))
+        self.assertEqual(rig.gate._policy(Open("Safari")), "allow")
+        self.assertEqual(rig.gate._policy(Open("Terminal")), "open_not_allowed")
+        rig.clock.advance(11_000_000_000)                     # the trust is short-lived
+        self.assertEqual(rig.gate._policy(Open("Safari")), "open_not_allowed")
+
+    def test_a_listed_target_is_clicked_at_its_centre_and_near_misses_snap(self):
+        rig = full_rig(targets=True, snap_px=10)
+        ready(rig)
+        search = next(e for e in rig.ctl.active_frame.ui_map if e.role == "input")
+        x, y, w, h = search.bbox
+        system = rig.ctl.context.system
+        self.assertIn("act on it by number", system)
+        label = rig.requests[-1].prompt.task_text + str(rig.requests[-1].prompt)
+        self.assertIn(f"#{search.id} input", label)
+        rig.say(json.dumps({"reply": "", "actions": [
+            {"action": "press_element", "element": search.id}], "done": False}))
+        centre = (2 * (x + w // 2), 2 * (y + h // 2))        # the fake screen is twice the image
+        click = rig.desk.inputs()[-1]
+        self.assertEqual((click["type"], click["os_xy"]), ("click", centre))
+
+        rig = full_rig(targets=True, snap_px=10)
+        ready(rig)
+        rig.say(f"click {x - 6} {y + 2}\n")                    # just outside the field
+        self.assertEqual(rig.desk.inputs()[-1]["os_xy"], centre)
+        rig = full_rig(targets=True, snap_px=10)
+        ready(rig)
+        rig.say("click 10 10\n")                              # nowhere near a target: left alone
+        self.assertEqual(rig.desk.inputs()[-1]["os_xy"], (20, 20))
+
+        rig = full_rig(targets=True)
+        ready(rig)
+        rig.say(json.dumps({"reply": "", "actions": [
+            {"action": "press_element", "element": 999}], "done": False}))
+        self.assertEqual(rig.desk.inputs(), [])               # no such number: nothing is sent
+        self.assertEqual(rig.notes[-1].ids.get("reason"), "unknown_element")
+
+    def test_only_a_desktop_that_can_list_targets_turns_the_list_on(self):
+        from starlight.bootstrap import with_targets
+        plain = Config(enabled_commands=("click", "done"))
+        self.assertIs(with_targets(plain, Recorder()), plain)
+        self.assertIs(with_targets(plain, None), plain)
+
+        class Lister(Recorder):
+            def targets(self, limit, ocr=True):
+                return ()
+        listed = with_targets(plain, Lister())
+        self.assertTrue(listed.targets)
+        self.assertEqual(listed.enabled_commands, ("click", "done", "press_element"))
+
     def test_undo_is_recognised_in_what_the_user_types(self):
         from starlight.runtime import undo_request
         for text, count in (("undo", 1), ("Undo 3", 3), ("/undo", 1), ("undo last 2", 2),
@@ -575,9 +780,12 @@ class CommandFlowTests(unittest.TestCase):
 
     def test_prompt_advertises_only_enabled_commands(self):
         system = Rig(enabled_commands=("click", "scroll", "done")).ctl.context.system
-        self.assertIn("scroll X Y DX DY", system)
+        self.assertIn('"action":"scroll"', system)
         for absent in ("drag", "type", "press", "open", "hold"):
-            self.assertNotIn(absent + " ", system)
+            self.assertNotIn(f'"action":"{absent}"', system)
+        line = Rig(enabled_commands=("click", "scroll", "done"), reply_format="line").ctl.context.system
+        self.assertIn("scroll X Y DX DY", line)
+        self.assertNotIn("drag X1", line)
         with self.assertRaises(ValueError):
             Config(enabled_commands=("click", "teleport"))
 

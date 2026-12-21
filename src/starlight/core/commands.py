@@ -61,46 +61,119 @@ def parse_line(line: str, image_wh: tuple[int, int], enabled: tuple[str, ...]) -
     return CommandParser(image_wh, enabled)._parse(line)
 
 
+# ---- typed actions ----------------------------------------------------------------
+# What the model writes: one object per action, e.g. {"action": "click", "x": 320, "y": 180}.
+# This table is the single definition. The schema sent to the model, the help text in the
+# prompt and the check of what comes back are all made from it. Each field is
+# (name, kind, required); `action` itself always comes first, so a constrained decoder
+# knows which shape it is writing before it writes anything else.
+ACTIONS: dict[str, tuple[tuple[str, str, bool], ...]] = {
+    "move": (("x", "coord", True), ("y", "coord", True)),
+    "click": (("x", "coord", True), ("y", "coord", True), ("button", "button", False),
+              ("count", "count", False)),
+    "double": (("x", "coord", True), ("y", "coord", True)),
+    "drag": (("x", "coord", True), ("y", "coord", True), ("x2", "coord", True),
+             ("y2", "coord", True)),
+    "scroll": (("x", "coord", True), ("y", "coord", True), ("dx", "delta", True),
+               ("dy", "delta", True)),
+    "type": (("text", "text", True),),
+    "press": (("keys", "keys", True),),
+    "hold": (("key", "modifier", True),),
+    "release": (("key", "modifier", True),),
+    "focus": (("element", "element", True),),
+    "press_element": (("element", "element", True),),
+    "type_element": (("element", "element", True), ("text", "text", True)),
+    "open": (("target", "text", True),),
+    "wait": (("ms", "ms", True),),
+}
+_KIND_SCHEMA = {
+    "coord": {"type": "integer"},
+    "delta": {"type": "integer"},
+    "ms": {"type": "integer"},
+    "element": {"type": "integer"},
+    "count": {"enum": [1, 2, 3]},
+    "button": {"enum": ["left", "right", "middle"]},
+    "modifier": {"enum": ["ctrl", "alt", "shift", "cmd"]},
+    "keys": {"type": "string", "pattern": "^[a-z0-9]+(\\+[a-z0-9]+){0,3}$"},
+    "text": {"type": "string", "minLength": 1, "maxLength": 300},
+}
+
+
+def action_schema(enabled: tuple[str, ...]) -> dict:
+    """JSON schema for one action object, limited to the enabled actions."""
+    shapes = []
+    for name, fields in ACTIONS.items():
+        if name not in enabled:
+            continue
+        properties = {"action": {"const": name}}
+        properties.update({key: _KIND_SCHEMA[kind] for key, kind, _ in fields})
+        shapes.append({"type": "object", "additionalProperties": False,
+                       "required": ["action", *(key for key, _, needed in fields if needed)],
+                       "properties": properties})
+    return {"anyOf": shapes}
+
+
+def action_line(fields: dict) -> str:
+    """One action object as a line of the command grammar, which is what is checked,
+    sent to the PC and shown to people. Raises ParseError for a shape that is not one
+    of ACTIONS; the values themselves are checked when the line is parsed."""
+    if not isinstance(fields, dict):
+        raise ParseError("bad_action")
+    items = {str(key).lower(): value for key, value in fields.items()}
+    name = items.pop("action", None)
+    if not isinstance(name, str) or name.lower() not in ACTIONS:
+        raise ParseError("unknown_action")
+    name = name.lower()
+    spec = ACTIONS[name]
+    if set(items) - {key for key, _, _ in spec}:
+        raise ParseError(f"bad_{name}_fields")
+    values = {}
+    for key, kind, needed in spec:
+        if key not in items or items[key] is None:
+            if needed:
+                raise ParseError(f"bad_{name}_fields")
+            continue
+        value = items[key]
+        wants_text = kind in ("text", "keys", "modifier", "button")
+        if isinstance(value, bool) or not isinstance(value, str if wants_text else int):
+            raise ParseError(f"bad_{name}_fields")
+        values[key] = value
+    if name == "click":
+        line = f"click {values['x']} {values['y']}"
+        if values.get("button", "left") != "left":
+            line += f" {values['button']}"
+        return line + (f" x{values['count']}" if values.get("count", 1) != 1 else "")
+    if name == "type":
+        return f"type {json.dumps(values['text'])}"
+    if name == "open":
+        return f"open {json.dumps(values['target'])}"
+    if name == "press":
+        return f"press {values['keys']}"
+    if name == "focus":
+        return f"focus #{values['element']}"
+    if name == "press_element":
+        return f"press #{values['element']}"
+    if name == "type_element":
+        return f"type #{values['element']} {json.dumps(values['text'])}"
+    return " ".join([name, *(str(values[key]) for key, _, _ in spec)])
+
+
 def reply_schema(enabled: tuple[str, ...], max_response_chars: int = 600,
                  max_commands: int = 3) -> dict:
     """JSON schema for one reply, for servers that can constrain output to a schema:
 
-        {"reply": "...", "commands": ["click 320 180", ...], "done": false}
+        {"reply": "...", "actions": [{"action": "click", "x": 320, "y": 180}], "done": false}
 
     `reply` comes first, so the model says what it is about to do before it commits to
-    commands. Each command is one line of the grammar, limited to the enabled commands
-    by a pattern. `done` is a field here, not a command. The parser still checks
-    everything: this only keeps the model from producing a reply that could not be
-    valid."""
-    # Text is written bare, with no quotes around it (`type Safari`), and may hold no
-    # quote or backslash: a quote inside a JSON string has to be escaped, and schema-
-    # constrained decoders apply the pattern to the escaped text, where it never fits.
-    n, s, text = "(0|[1-9][0-9]{0,3})", "-?(0|[1-9][0-9]{0,3})", '[^"\\\\]{1,300}'
-    forms = {
-        "move": f"move {n} {n}",
-        "click": f"click {n} {n}( (left|right|middle))?( x[1-3])?",
-        "double": f"double {n} {n}",
-        "drag": f"drag {n} {n} {n} {n}",
-        "scroll": f"scroll {n} {n} {s} {s}",
-        "type": f"type {text}",
-        "press": "press [a-z0-9]+(\\+[a-z0-9]+){0,3}",
-        "hold": "hold (ctrl|alt|shift|cmd)",
-        "release": "release (ctrl|alt|shift|cmd)",
-        "focus": "focus #[1-9][0-9]{0,5}",
-        "press_element": "press #[1-9][0-9]{0,5}",
-        "type_element": f"type #[1-9][0-9]{{0,5}} {text}",
-        "open": f"open {text}",
-        "wait": "wait [1-9][0-9]{0,3}",
-        "done": f"done {text}",
-    }
-    pattern = "^(" + "|".join(forms[name] for name in enabled
-                              if name in forms and name != "done") + ")$"
+    actions. Every action is a typed object, so text is an ordinary JSON string and
+    needs no quoting rules of its own. The reply is still checked when it comes back:
+    the schema only keeps the model from producing one that could not be valid."""
     return {"type": "object", "additionalProperties": False,
-            "required": ["reply", "commands", "done"],
+            "required": ["reply", "actions", "done"],
             "properties": {
                 "reply": {"type": "string", "maxLength": max_response_chars},
-                "commands": {"type": "array", "maxItems": max_commands,
-                             "items": {"type": "string", "pattern": pattern}},
+                "actions": {"type": "array", "maxItems": max_commands,
+                            "items": action_schema(enabled)},
                 "done": {"type": "boolean"}}}
 
 
@@ -189,11 +262,12 @@ class CommandParser:
     def _feed_object(self, delta: Delta) -> Command | None:
         """The reply is one JSON object:
 
-            {"reply": "...", "commands": ["click 320 180", ...], "done": false}
+            {"reply": "...", "actions": [{"action": "click", "x": 320, "y": 180}], "done": false}
 
-        Returns the first thing to do: the first command, or Say when there are none, or
-        Done. The remaining commands are left in `queued` and the words in `reply_text`.
-        The older {"kind": ..., "command" | "response": ...} form is still read. The
+        Returns the first thing to do: the first action, or Say when there are none, or
+        Done. The remaining ones are left in `queued` and the words in `reply_text`.
+        Older forms are still read: "commands" holding command lines, and
+        {"kind": ..., "command" | "response": ...}. The
         object may span lines, so it is complete when it parses, not at a newline."""
         text = self._buffer.lstrip()
         if len(text.encode("utf-8")) > self.max_bytes:
@@ -228,7 +302,7 @@ class CommandParser:
         if not isinstance(words, str):
             raise ParseError("bad_reply")
         words = words.strip()
-        lines = keys.get("commands", keys.get("command"))
+        lines = keys.get("actions", keys.get("commands", keys.get("command")))
         if lines is None:
             lines = []
         elif not isinstance(lines, list):
@@ -240,8 +314,15 @@ class CommandParser:
             lines, finished = lines[:self.max_commands], False
         commands: list[Command] = []
         for line in lines:
-            if isinstance(line, dict) and self.lenient:
-                line = self._from_fields(line)
+            if isinstance(line, dict):                # a typed action
+                try:
+                    line = action_line(line)
+                except ParseError:
+                    if not self.lenient:
+                        raise
+                    line = self._from_fields(line)    # near miss: {"type": "click", ...}
+                    if line is None:
+                        raise
             if not isinstance(line, str):
                 raise ParseError("bad_command_value")
             line = self._bare_text(line)

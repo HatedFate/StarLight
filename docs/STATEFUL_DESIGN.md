@@ -99,10 +99,11 @@ One WebSocket per desktop session. Text messages are JSON; frames are binary
 
 | Direction | Message | Carries |
 |---|---|---|
-| PC → server | `hello` | protocol version, token, display size, enabled commands |
+| PC → server | `hello` | protocol version (2), token, display size, enabled commands, whether the desktop lists targets |
 | PC → server | `frame` | frame id, capture time, window id, image |
 | PC → server | `instruct`, `correct`, `stop`, `resume`, `approve` | text where relevant; current revision |
 | PC → server | `undo` | how many sent commands to reverse; the desktop's undo shortcut |
+| PC → server | `direct` | command lines the user typed, to run without the model |
 | PC → server | `receipt` | action id, outcome (sent, rejected + reason, unknown) |
 | server → PC | `welcome` | session id, accepted settings |
 | server → PC | `command` | action id, revision, the frame id it was decided on, the command line |
@@ -176,6 +177,10 @@ D9 is not implemented yet (see section 8).
 | D6 | When to start a fresh model session | When the context passes 70% of the model's limit | Seeded with the task, a text summary and the latest frames. One slower step each time. |
 | D7 | Commands per model reply | Up to 3 (`max_commands_per_reply`), each sent only after the one before it was seen to take effect; the rest are dropped otherwise. Changed on 20 December 2026 from "one". | Fewer model calls on easy sequences. Later commands use coordinates chosen before the screen changed, so the prompt asks for a list only when that does not matter. |
 | D16 | What the model sees after an action | 3 views about 350 ms apart: two at half size, then the full current frame | Lets the model compare the result with its intent. Costs about 0.7 s and roughly half as many image tokens again per step. |
+| D18 | What the model writes | Typed action objects (`{"action": "click", "x": .., "y": ..}`) defined in one table that makes the schema, the prompt help and the check | Replaces command strings inside JSON, which needed two grammars kept in step and could not carry quotes. The command line stays as the internal and wire form. |
+| D19 | Commands the user types | Recognised on the PC, sent as `direct`, run by the server through the usual queue, gate and effect check, with no model call | The server keeps the history that undo uses, so the round trip is kept. The PC decides what it trusts: for 10 s the typed commands are exempt from the enabled list and the open list. |
+| D20 | Targets | The PC lists controls (accessibility tree) and recognised text with each frame captured during a task. They are hints: chosen by number or snapped to, they become plain clicks, and the gate's pixel check still decides. | A partial list must not be able to block typing or clicks, which the strict element checks (kept for complete lists) would do. |
+| D21 | Second look | Before a click aimed by coordinates alone, one extra request with a magnified crop; the answer replaces the coordinates; not added to the conversation | A general model is tens of pixels off on a full screen and close on a crop. The crop comes from the frame the server already has, enlarged twice, so no new message is needed; it holds no more detail than that frame. |
 | D17 | An action whose effect is not seen | The model is told and looks again; no pause, no replay | Pausing stopped the loop after one action. Nothing yet limits repeats. |
 | D8 | Where an action is verified | Server, from the frames that follow. The PC's gate still does the before-input check locally. | Keeps the logic in one place; costs one frame upload per action. |
 | D9 | Disconnect | PC pauses immediately. Server keeps the session 60 s for a reconnect, then discards it. | |
@@ -222,10 +227,21 @@ real input switched on. vLLM accepts the `session_id` and image `uuid` fields
 and the reply schema. That check found that quoted text made `type` impossible
 under the schema; text is now written bare.
 
+Checked against the real model on 21 December 2026, with a real screenshot
+and no input sent: the typed-action schema is accepted and replies arrive in
+about 0.3 s; text recognition finds targets on the live screen in about 25 ms;
+a second look brought an aim that was 28 and 14 pixels off to within 1 pixel,
+in 0.36 s.
+
 **Still unproven:**
 
+- The accessibility-tree reader has never run: it needs the Accessibility
+  permission, which only the installed app has.
+- In the one real check, the model clicked by coordinates although its target
+  was in the list. Snapping still used the list; whether the model will choose
+  by number is open.
 - No full task has been run on a real desktop with command lists, the three
-  after-action views or undo. They are tested against the fake desktop only.
+  after-action views, undo, typed commands, targets or the second look.
 - How much of each request vLLM serves from its cache, and how much time that
   saves, is unmeasured (`cached_tokens` is available with
   `--enable-prompt-tokens-details`).

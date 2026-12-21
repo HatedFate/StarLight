@@ -52,7 +52,8 @@ async def open_session(url: str, token: str | None, config: Config, clock_ns: in
     await ws.send(encode(
         "hello", version=PROTOCOL_VERSION, token=token, clock_ns=clock_ns,
         enabled_commands=list(config.enabled_commands),
-        open_allowlist=list(config.open_allowlist), dry_run=config.dry_run))
+        open_allowlist=list(config.open_allowlist), dry_run=config.dry_run,
+        targets=config.targets))
     try:
         reply = decode(await asyncio.wait_for(ws.recv(), 10))
     except Exception:
@@ -130,6 +131,11 @@ class RemoteSession:
     def resume(self) -> None:
         self._watch_from = time.monotonic()
         self._send("resume", revision=self.gate.revision)
+
+    def direct(self, lines: tuple[str, ...]) -> None:
+        self._watch_from = time.monotonic()
+        self.gate.trust(lines)                   # the user typed these: decided here
+        self._send("direct", lines=list(lines), revision=self.gate.revision)
 
     def undo(self, count: int = 1) -> None:
         self._watch_from = time.monotonic()
@@ -263,10 +269,12 @@ class RemoteSession:
             command = parse_line(message["line"], pinned.geometry.model_wh, ALL_COMMANDS)
         except ParseError as error:
             return reject(f"parse_{error}")
-        if not command_enabled(command, self.cfg.enabled_commands):
+        if not command_enabled(command, self.cfg.enabled_commands) \
+                and not self.gate.trusted(command):
             return reject("verb_not_enabled")
         try:
-            effect, region = expected_effect(command, pinned, self.cfg.region_px)
+            effect, region = expected_effect(command, pinned, self.cfg.region_px,
+                                             soft=self.cfg.targets)
         except UnknownElement:
             return reject("unknown_element")
         except ValueError:

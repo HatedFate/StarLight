@@ -31,11 +31,15 @@ class Conversation:
                                     coordinate_space=config.coordinate_space,
                                     open_targets=config.open_allowlist,
                                     reply_format=config.reply_format,
-                                    max_commands=config.max_commands_per_reply)
+                                    max_commands=config.max_commands_per_reply,
+                                    listed=config.targets)
         self.turns: list[Turn] = []
         self._unanswered: list[str] = []    # the text lines of the last, unanswered user turn
         self._glances = 0                   # AFTER turns that precede the unanswered turn
         self.rebases = 0
+
+    def _label(self, frame: Frame) -> str:
+        return current_label(frame, self.cfg.coordinate_space, self.cfg.targets)
 
     # ---- size ---------------------------------------------------------
     def _cost(self, turn: Turn) -> int:
@@ -69,7 +73,7 @@ class Conversation:
         self._unanswered = list(lines)
         self._glances = len(glances)
         self.turns += [Turn("user", label, small) for label, small in glances]
-        self.turns.append(Turn("user", "\n".join([*lines, current_label(frame)]), frame))
+        self.turns.append(Turn("user", "\n".join([*lines, self._label(frame)]), frame))
         limit = self.cfg.context_window * self.cfg.conversation_rebase_fraction
         if self.tokens() > limit and len(self.turns) > 1:
             self._rebase(goal, timeline, frame)
@@ -94,7 +98,7 @@ class Conversation:
         summary += [f"{kind.upper()}: {' '.join(text.split())}" for kind, text in timeline]
         turns = []
         for frame in [*keep, current]:
-            label = current_label(frame) if frame is current else f"HISTORY frame {frame.id}"
+            label = self._label(frame) if frame is current else f"HISTORY frame {frame.id}"
             turns.append(Turn("user", "\n".join([*summary, label]) if not turns else label,
                               frame))
         self.turns = turns
