@@ -74,7 +74,9 @@ class Server:
             config = dataclasses.replace(
                 self.config, conversation=True, settle_max_ms=0.0,
                 enabled_commands=tuple(str(c) for c in hello["enabled_commands"]),
-                open_allowlist=tuple(str(t) for t in hello["open_allowlist"]))
+                open_allowlist=tuple(str(t) for t in hello["open_allowlist"]),
+                # Whether the PC's desktop lists targets; an older client does not say.
+                targets=hello.get("targets") is True)
         except (ValueError, TypeError) as error:
             return await self._refuse(ws, f"bad_hello: {error}")
 

@@ -1,4 +1,5 @@
 """Controller and gate: the page 1 trace and every interruption rule."""
+import json
 import unittest
 
 from starlight.brain.events import (Close, Correction, DeltaEvent, FrameEvent, Instruction,
@@ -547,12 +548,59 @@ class StructuredReplyTests(unittest.TestCase):
         self.assertEqual(parser.feed(Delta("s", 0, "r", 0, '{"reply": "Hi!", "commands": [], '
                                            '"done": true}', True, "stop")), Done("Hi!"))
 
+    def test_a_click_by_coordinates_gets_a_magnified_second_look(self):
+        rig = Rig(zoom_look=True, conversation=True)
+        started(rig)
+        rig.say('{"reply": "Clicking Search.", "actions": [{"action": "click", "x": 300, '
+                '"y": 170}], "done": false}')
+        self.assertEqual(rig.clicks(), [])                    # not sent yet: looking closer
+        self.assertEqual(len(rig.requests), 2)
+        look = rig.requests[-1].prompt
+        self.assertEqual(look.schema["required"], ["found", "x", "y"])
+        self.assertEqual(len(look.turns), 1)                  # a one-off, not the conversation
+        self.assertIn("INTENT: Clicking Search.", look.turns[0].text)
+        full = rig.ctl.active_frame.geometry.model_wh
+        zw, zh = look.turns[0].frame.geometry.model_wh
+        self.assertEqual((zw, zh), (full[0] // 3 * 2, full[1] // 3 * 2))
+        left, top = rig.ctl._zoom["left"], rig.ctl._zoom["top"]
+        # The model places the click 20 px right and 10 px down of the first aim.
+        rig.say(json.dumps({"found": True, "x": (320 - left) * 2, "y": (180 - top) * 2}))
+        self.assertEqual([c["os_xy"] for c in rig.clicks()], [(640, 360)])
+        self.assertEqual(len(rig.ctl.conversation.turns), 2)  # task turn and the model's reply
+
+    def test_second_look_that_finds_nothing_or_fails_never_blocks_the_loop(self):
+        rig = Rig(zoom_look=True, conversation=True)
+        started(rig)
+        rig.say('{"reply": "", "actions": [{"action": "click", "x": 300, "y": 170}], "done": false}')
+        rig.say('{"found": false, "x": 0, "y": 0}')
+        self.assertEqual(rig.clicks(), [])                    # nothing is sent
+        self.assertEqual(rig.ctl.mode, Mode.READY)            # and the model is asked again
+        rig.frame()
+        self.assertIn("closer look", rig.requests[-1].prompt.turns[-1].text)
+
+        rig = Rig(zoom_look=True, conversation=True)
+        started(rig)
+        rig.say('{"reply": "", "actions": [{"action": "click", "x": 320, "y": 180}], "done": false}')
+        from starlight.brain.events import StreamFailed
+        rig.send(StreamFailed(rig.ctl.active.key, "http_500"))  # the second look fails
+        self.assertEqual([c["os_xy"] for c in rig.clicks()], [(640, 360)])   # the first aim is used
+
+    def test_no_second_look_for_listed_targets_or_other_actions(self):
+        rig = Rig(zoom_look=True, conversation=True, enabled_commands=("click", "press", "done"))
+        started(rig)
+        rig.say('{"reply": "", "actions": [{"action": "press", "keys": "enter"}], "done": false}')
+        self.assertEqual(len(rig.requests), 1)
+        rig = Rig(zoom_look=True, conversation=False)         # only in stateful sessions
+        started(rig)
+        rig.say('{"reply": "", "actions": [{"action": "click", "x": 320, "y": 180}], "done": false}')
+        self.assertEqual((len(rig.requests), len(rig.clicks())), (1, 1))
+
     def test_the_prompt_asks_for_the_structure(self):
         system = Rig().ctl.context.system
-        self.assertIn('{"reply": "Opening Safari.", "commands": ["click 320 180"], "done": false}',
-                      system)
+        self.assertIn('{"reply": "Opening Safari.", "actions": [{"action": "click", "x": 320, '
+                      '"y": 180}], "done": false}', system)
         self.assertNotIn("done \"TEXT\"", system)             # done is a field here
-        self.assertNotIn('"commands"', Rig(reply_format="line").ctl.context.system)
+        self.assertNotIn('"actions"', Rig(reply_format="line").ctl.context.system)
 
     def test_malformed_objects_fail_closed_and_are_explained(self):
         for reply, reason in (('{"note": "hi"}', "need_reply_or_commands"),

@@ -30,6 +30,15 @@ class Resume:
 
 
 @dataclass(frozen=True)
+class Direct:
+    """Commands the user typed themselves, to run without asking the model. Each line is
+    a line of the command grammar with coordinates in screen points, or
+    `centre:scroll DX DY` for a scroll in the middle of the screen."""
+
+    lines: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class Undo:
     """Reverse the last `count` desktop commands that were sent. `chord` is the undo
     shortcut of the desktop being controlled."""

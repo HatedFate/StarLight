@@ -180,7 +180,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func notice(kind: String, text: String, reason: String, hint: String) {
         switch kind {
-        case "say", "undo":
+        case "say", "undo", "direct":
             panel.setReply(text)
         case "done":
             panel.setReply(text.isEmpty ? "Done." : "Done. \(text)")

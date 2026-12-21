@@ -17,11 +17,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from ..bootstrap import connect, make_desktop, remote_session, session_config
+from ..bootstrap import connect, make_desktop, remote_session, session_config, with_targets
 from ..core.config import Config
 from ..notices import format_notice, pause_hint
 from ..options import Options
-from ..runtime import undo_request
+from ..runtime import Instant, undo_request
 from ..core.records import Mode
 
 SOURCES = ("server", "endpoint", "provider", "launch")
@@ -140,6 +140,7 @@ class Session:
                                         daemon=True)
         self._thread.start()
         self._runtime = None
+        self._instant = Instant()
         self._task: asyncio.Future | None = None
         self.busy = False                            # a session or a check is in progress
         self._active = False
@@ -171,8 +172,12 @@ class Session:
             if runtime is None:
                 return
             count = undo_request(text)
+            idle = runtime.mode in (Mode.IDLE, Mode.PAUSED)
+            lines = self._instant.match(text) if idle else None
             if count is not None:                   # "undo" or "undo 3": not a task
                 runtime.undo(count)
+            elif lines:                             # a command of the user's own: no model
+                runtime.direct(lines)
             elif runtime.mode in (Mode.IDLE, Mode.CLOSED):
                 runtime.instruct(text, history)
             elif runtime.mode is Mode.PAUSED:
@@ -232,6 +237,7 @@ class Session:
             get_provider(options.provider)           # a bad name fails before anything opens
         config = session_config(Config(), options)
         desktop = None if check else make_desktop(options.desktop, config, options.execute)
+        config = with_targets(config, desktop)
         if options.server:
             return config, None, nothing, desktop, {"remote": options}
         try:
@@ -309,6 +315,8 @@ class Session:
             self._say("dry run: proposals only, no input is sent" if config.dry_run
                       else "LIVE: input is sent to this computer")
             self._say(f"commands: {', '.join(config.enabled_commands)}")
+            if hasattr(desktop, "targets_note"):
+                self._say(desktop.targets_note())
             self._emit("running", "1")
             self._emit("mode", Mode.IDLE.value)
             last = None

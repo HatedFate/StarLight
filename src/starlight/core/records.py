@@ -286,6 +286,7 @@ class Prompt:
     max_tokens: int
     turns: tuple[Turn, ...] = ()   # set in conversation mode; then it is the whole prompt
     session_id: str | None = None  # lets the server keep this session's cache together
+    schema: dict | None = None     # the reply's JSON schema, when it is not the usual one
 
 
 @dataclass(frozen=True, slots=True)

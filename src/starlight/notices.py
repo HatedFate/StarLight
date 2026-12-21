@@ -9,8 +9,8 @@ def format_notice(note) -> str:
     """One line for a Notify effect. Never includes typed text or screenshots."""
     if note.kind == "say":
         return f"model: {note.text}"
-    if note.kind == "undo":
-        return f"undo: {note.text}"
+    if note.kind in ("undo", "direct"):
+        return f"{note.kind}: {note.text}"
     if note.kind == "dry_run":
         return f"proposed: {note.text}   (dry run: not sent)"
     detail = " ".join(f"{key}={value}" for key, value in note.ids.items() if key in _SHOWN)

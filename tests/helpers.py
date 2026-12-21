@@ -28,6 +28,8 @@ class Rig:
                  desktop_kwargs=None, **config) -> None:
         config.setdefault("dry_run", False)
         config.setdefault("after_frames", 1)       # most tests step one frame at a time
+        config.setdefault("targets", False)        # the fake desktop's element list is complete,
+                                                   # so these tests use the strict element checks
         self.cfg = Config(**config)
         self.clock = FakeClock()
         self.desk = SimulatedDesktop(self.clock, **(desktop_kwargs or {}))

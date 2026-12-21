@@ -140,6 +140,7 @@ public partial class App : Application
         {
             case "say":
             case "undo":
+            case "direct":
                 _prompt!.SetReply(text);
                 break;
             case "done":

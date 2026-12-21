@@ -39,6 +39,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--reasoning-effort")
     parser.add_argument("--no-constrain", action="store_true",
                         help="do not ask the model server to enforce the reply format")
+    parser.add_argument("--no-zoom", action="store_true",
+                        help="do not take a magnified second look before a click aimed by "
+                             "coordinates (saves one short model request per such click)")
     parser.add_argument("--settle-ms", type=float, default=400.0,
                         help="how long the PC waits for the screen to stop changing")
     return parser
@@ -62,7 +65,7 @@ async def serve(args) -> int:
     config = Config(model=args.model, context_window=args.context_window,
                     coordinate_space=args.coordinates, parser_lenient=True,
                     max_inference_retries=2, retrieval_without_embeddings=True,
-                    constrain_output=not args.no_constrain,
+                    constrain_output=not args.no_constrain, zoom_look=not args.no_zoom,
                     conversation_keep_frames=args.keep_frames,
                     reasoning_effort=args.reasoning_effort)
     make_transport = lambda: HttpTransport.from_env(args.endpoint, args.key_env)  # noqa: E731

@@ -23,14 +23,39 @@ def _element(frame: Frame, element_id: int) -> UIElement:
     raise UnknownElement(element_id)
 
 
+def snap(frame: Frame, x: int, y: int, within: int, small: int = 200) -> tuple[int, int]:
+    """The centre of the small listed target at or within `within` pixels of a point, or
+    the point itself. Large targets (a document, a list) are left alone: where in them
+    the click lands matters."""
+    best, best_gap = None, within + 1
+    for element in frame.ui_map:
+        ex, ey, ew, eh = element.bbox
+        if max(ew, eh) > small:
+            continue
+        gap = max(ex - x, x - (ex + ew - 1), ey - y, y - (ey + eh - 1), 0)
+        if gap < best_gap:
+            best, best_gap = element, gap
+    return center(best) if best is not None else (x, y)
+
+
 def center(element: UIElement) -> tuple[int, int]:
     x, y, w, h = element.bbox
     return x + w // 2, y + h // 2
 
 
-def expected_effect(command: Command, frame: Frame, region_px: int) -> tuple[ExpectedEffect, BBox]:
+def expected_effect(command: Command, frame: Frame, region_px: int,
+                    soft: bool = False) -> tuple[ExpectedEffect, BBox]:
     """The effect to look for and the pixel region the decision depends on. The region is
-    empty (zero size) for commands that have no target on screen."""
+    empty (zero size) for commands that have no target on screen. With `soft`, the
+    frame's element list is a set of hints and not a full account of the screen, so
+    effects are judged by pixels alone."""
+    if soft and not isinstance(command, ELEMENT_COMMANDS):
+        if isinstance(command, Click):
+            return ExpectedEffect("change", None), _box(command.x, command.y, region_px)
+        if isinstance(command, Type):
+            return ExpectedEffect("screen", None), (0, 0, 0, 0)
+        if isinstance(command, Drag):
+            return ExpectedEffect("screen", None), _box(command.x, command.y, region_px)
     if isinstance(command, ELEMENT_COMMANDS):
         element = _element(frame, command.element_id)
         if isinstance(command, TypeElement):

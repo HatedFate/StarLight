@@ -12,11 +12,13 @@ import argparse
 import asyncio
 import sys
 
-from .bootstrap import DESKTOPS, connect, make_desktop, remote_session, session_config
+from .bootstrap import (DESKTOPS, connect, make_desktop, remote_session, session_config,
+                        with_targets)
 from .core.config import Config
 from .notices import format_notice, pause_hint
 from .options import Options
-from .runtime import Runtime, undo_request
+from .core.records import Mode
+from .runtime import Instant, Runtime, undo_request
 
 
 async def check(config: Config, options: Options) -> int:
@@ -36,6 +38,7 @@ async def live(config: Config, options: Options) -> int:
     """A session on this computer, driven from the terminal."""
     config = session_config(config, options)
     desktop = make_desktop(options.desktop, config, options.execute)
+    config = with_targets(config, desktop)
     runtime = runner = server = None
 
     def show(note) -> None:
@@ -55,8 +58,10 @@ async def live(config: Config, options: Options) -> int:
         runner = asyncio.create_task(runtime.run())
         print("dry run: no input will be sent" if config.dry_run else "LIVE: input will be sent")
         print(f"commands: {', '.join(config.enabled_commands)}")
+        instant = Instant()
         print("Type a task. Other commands: recall <task> (use earlier screens), fix <text>, "
-              "approve, stop, resume, undo [N], quit.")
+              "approve, stop, resume, undo [N], quit. A plain command such as `scroll down`, "
+              "`press cmd+t` or `type hello` runs at once, without the model.")
         while not runner.done():
             line = (await asyncio.to_thread(sys.stdin.readline)).strip()
             if line in ("quit", "exit", ""):
@@ -69,6 +74,8 @@ async def live(config: Config, options: Options) -> int:
                 runtime.approve()
             elif undo_request(line) is not None:
                 runtime.undo(undo_request(line))
+            elif runtime.mode in (Mode.IDLE, Mode.PAUSED) and instant.match(line):
+                runtime.direct(instant.last)
             elif line.startswith("fix "):
                 runtime.correct(line[4:])
             elif line.startswith("recall "):

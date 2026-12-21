@@ -49,6 +49,23 @@ class Config:
         "cmd+alt+esc", "ctrl+shift+esc", "cmd+shift+delete", "cmd+alt+shift+esc")
     confirm_keys: tuple[str, ...] = ()     # `press` chords that need user approval (e.g. "enter")
     max_held_keys: int = 4
+    smooth_input: bool = True              # the pointer travels to its target and text is typed
+                                           # key by key, at a pace a person can follow (adds up
+                                           # to about 0.4 s to a click and 0.9 s to typing)
+    targets: bool = False                  # the desktop lists the controls and text it finds
+                                           # on screen: they are hints for aiming, shown to
+                                           # the model and acted on by number as a plain
+                                           # click. Set for desktops that can (bootstrap).
+    max_targets: int = 40                  # how many are listed with a frame
+    ocr: bool = True                       # add recognised text to the list where the OS can
+    snap_px: int = 10                      # a click this close to a small listed target goes
+                                           # to its centre; 0 turns that off
+    zoom_look: bool = False                # before a click aimed by coordinates, show the model
+                                           # a magnified view around the point and let it place
+                                           # the click again. One short extra request per such
+                                           # click. Stateful (conversation) sessions only.
+    zoom_fraction: float = 1 / 3           # share of the image's width and height magnified
+    zoom_scale: int = 2                    # how much it is enlarged
     after_frames: int = 3                  # views of the screen the model gets after an
                                            # action, the last one being CURRENT; 1 = one
     after_frame_gap_ms: float = 350.0      # time between those views

@@ -201,7 +201,7 @@ class Shell(Adw.Application):
 
     def _notice(self, note: dict) -> None:
         kind, text, reason = note["kind"], note["text"], note["reason"]
-        if kind in ("say", "undo"):
+        if kind in ("say", "undo", "direct"):
             self.set_reply(text)
         elif kind == "done":
             self.set_reply(f"Done. {text}".strip())
