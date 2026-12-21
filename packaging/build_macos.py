@@ -88,7 +88,16 @@ def main() -> int:
         }, handle)
 
     # 4. Sign, so macOS keeps the permissions you grant attached to this app.
-    run("codesign", "--force", "--deep", "--sign", "-", APP)
+    #    A fixed identity keeps them across rebuilds; an ad-hoc signature changes with
+    #    every build, and macOS then silently ignores the grants it still shows as on.
+    keychain = Path.home() / "Library/Application Support/StarLight/signing.keychain-db"
+    if keychain.exists():
+        subprocess.run(["security", "unlock-keychain", "-p", "starlight", str(keychain)],
+                       check=True)
+        run("codesign", "--force", "--deep", "--keychain", keychain,
+            "--sign", "StarLight Dev", APP)
+    else:
+        run("codesign", "--force", "--deep", "--sign", "-", APP)
     print(f"built {APP}")
     return 0
 

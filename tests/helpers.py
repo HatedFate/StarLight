@@ -27,6 +27,7 @@ class Rig:
     def __init__(self, *, initial_revision: int = 0, completion_check=None, permission=None,
                  desktop_kwargs=None, **config) -> None:
         config.setdefault("dry_run", False)
+        config.setdefault("after_frames", 1)       # most tests step one frame at a time
         self.cfg = Config(**config)
         self.clock = FakeClock()
         self.desk = SimulatedDesktop(self.clock, **(desktop_kwargs or {}))

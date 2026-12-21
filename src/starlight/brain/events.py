@@ -30,6 +30,15 @@ class Resume:
 
 
 @dataclass(frozen=True)
+class Undo:
+    """Reverse the last `count` desktop commands that were sent. `chord` is the undo
+    shortcut of the desktop being controlled."""
+
+    count: int = 1
+    chord: str = "ctrl+z"
+
+
+@dataclass(frozen=True)
 class Close:
     pass
 

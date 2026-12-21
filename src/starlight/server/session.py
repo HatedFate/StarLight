@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Callable
 
 from ..brain.events import (Correction, Dispatch, Instruction, Notify, ReceiptEvent, Resume,
-                            Stop)
+                            Stop, Undo)
 from ..capture.imaging import decode_image
 from ..capture.memory import FrameMemory
 from ..core.clock import Clock
@@ -104,6 +104,8 @@ class ServerSession(SessionLoop):
             self.post(Stop(message["reason"], self.clock.now()))
         elif kind == "resume":
             self.post(Resume())
+        elif kind == "undo":
+            self.post(Undo(message["count"], message["chord"]))
         elif kind == "receipt":
             try:
                 status = ReceiptStatus(message["status"])

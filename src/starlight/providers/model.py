@@ -128,7 +128,9 @@ class ModelClient:
             payload["session_id"] = req.prompt.session_id
         if self.cfg.constrain_output and self.cfg.reply_format == "json":
             payload["response_format"] = {"type": "json_schema", "json_schema": {
-                "name": "starlight_reply", "schema": reply_schema(self.cfg.enabled_commands)}}
+                "name": "starlight_reply", "schema": reply_schema(
+                    self.cfg.enabled_commands,
+                    max_commands=self.cfg.max_commands_per_reply)}}
         return payload
 
     async def stream(self, req: Request) -> AsyncIterator[Delta]:

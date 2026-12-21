@@ -11,6 +11,8 @@ build a backlog.
 from __future__ import annotations
 
 import asyncio
+import re
+import sys
 import time
 from collections import deque
 from typing import Callable
@@ -23,12 +25,24 @@ from .brain.controller import Controller
 from .act.desktop import Desktop
 from .brain.events import (CancelRequest, Close, Correction, DeltaEvent, Dispatch, FrameEvent,
                      Instruction, Notify, ReceiptEvent, RequestRefresh, Resume, SetTimer,
-                     StartRequest, Stop, StreamFailed, TimerEvent)
+                     StartRequest, Stop, StreamFailed, TimerEvent, Undo)
 from .safety.gate import Gate
 from .capture.memory import FrameMemory
 from .core.metrics import EventLog, Metrics
 from .providers.model import ModelClient, Transport
 from .core.records import Mode
+
+
+def undo_chord() -> str:
+    """The undo shortcut of the desktop this process runs on."""
+    return "cmd+z" if sys.platform == "darwin" else "ctrl+z"
+
+
+def undo_request(text: str) -> int | None:
+    """`undo`, `undo 3`, `/undo`, `undo last 2`: how many actions to reverse, else None."""
+    match = re.fullmatch(r"\s*/?undo(?:\s+(?:the\s+)?(?:last\s+)?(\d{1,2}))?(?:\s+actions?)?\s*",
+                         text, re.IGNORECASE)
+    return None if match is None else max(1, int(match[1] or 1))
 
 
 def took_over(desktop, config: Config, watch_from: float) -> bool:
@@ -285,6 +299,11 @@ class Runtime(SessionLoop):
     def correct(self, text: str) -> None:
         self._user_spoke()
         self.post(Correction(text))
+
+    def undo(self, count: int = 1) -> None:
+        """Reverse the last `count` commands that were sent."""
+        self._user_spoke()
+        self.post(Undo(count, undo_chord()))
 
     def approve(self) -> None:
         """Approve the one action that paused the session with needs_approval, and resume."""
