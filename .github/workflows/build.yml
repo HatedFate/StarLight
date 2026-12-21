@@ -33,5 +33,14 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "8.0.x"
-      - run: dotnet build -c Release -p:Platform=x64
+      - name: Build
+        shell: pwsh
         working-directory: apps/windows/StarLight
+        # The errors are repeated as one annotation, so a failed build can be read
+        # from the run's summary without opening the log.
+        run: |
+          dotnet build -c Release -p:Platform=x64 2>&1 | Tee-Object build.log
+          $code = $LASTEXITCODE
+          $found = Select-String -Path build.log -Pattern ': error ' | ForEach-Object { $_.Line.Trim() } | Sort-Object -Unique | Select-Object -First 40
+          if ($found) { Write-Output ("::error::" + ($found -join '%0A')) }
+          exit $code
