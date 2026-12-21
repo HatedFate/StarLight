@@ -33,6 +33,15 @@ _COMMAND_HELP = {
 }
 
 
+# Inside a JSON reply text is written bare: quotes there would need escaping.
+_BARE_TEXT_HELP = {
+    "type": "type TEXT                type TEXT into the focused field: everything after "
+            "`type ` is typed exactly as written, with no quotes around it",
+    "type_element": "type #N TEXT             type TEXT into text field #N",
+    "open": "open TARGET              open an approved app or location: {targets}",
+}
+
+
 class ContextOverflow(Exception):
     pass
 
@@ -92,7 +101,8 @@ def system_prompt(enabled: tuple[str, ...], *, coordinate_space: str = "pixel",
         lines = ["You control one desktop. Reply with exactly one command on one line.",
                  "Allowed commands:"]
     targets = ", ".join(open_targets) or "none configured"
-    lines += [f"  {_COMMAND_HELP[name].replace('{targets}', targets)}" for name in enabled]
+    help_text = {**_COMMAND_HELP, **_BARE_TEXT_HELP} if structured else _COMMAND_HELP
+    lines += [f"  {help_text[name].replace('{targets}', targets)}" for name in enabled]
     lines += ["Coordinates are integers from 0 to 1000 across the CURRENT image: "
               "0 0 is its top left, 1000 1000 its bottom right."
               if coordinate_space == "norm1000" else

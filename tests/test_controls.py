@@ -117,13 +117,32 @@ class ReplySchemaTests(unittest.TestCase):
         self.assertEqual(schema["properties"]["commands"]["maxItems"], 2)
         pattern = re.compile(schema["properties"]["commands"]["items"]["pattern"])
         self.assertFalse(pattern.match('done "ok"'))         # done is a field, not a command
-        for good in ("click 40 80", "click 40 80 right", "click 40 80 x2", 'type "MIT"',
-                     'type "say \\"hi\\""', "press ctrl+l", "press enter", "wait 250"):
+        for good in ("click 40 80", "click 40 80 right", "click 40 80 x2", "press ctrl+l",
+                     "press enter", "wait 250"):
             self.assertTrue(pattern.match(good), good)
             self.assertIsNotNone(parse(good), good)          # and the parser agrees
+        # Typed text is bare: a quote would have to be escaped inside the JSON string,
+        # which constrained decoders cannot match against a pattern.
+        self.assertTrue(pattern.match("type MIT, Cambridge"))
+        for quoted in ('type "MIT"', "type C:\\temp"):
+            self.assertFalse(pattern.match(quoted), quoted)
+
         for bad in ("drag 1 2 3 4", "scroll 1 2 0 5", "click 40", "click 40 80 left 1",
                     "rm -rf /", "click 40 80\nclick 1 1", 'open "Safari"', ""):
             self.assertFalse(pattern.match(bad), bad)
+
+    def test_bare_text_in_a_reply_is_typed_as_written(self):
+        from starlight.core.commands import CommandParser
+        from starlight.core.records import Delta, Press, Type
+        for written, typed in (("type MIT, Cambridge", "MIT, Cambridge"),
+                               ("type it's 5 o'clock", "it's 5 o'clock"),
+                               ('type \\"MIT\\"', "MIT"),            # the quoted form still works
+                               ('type say \\"hi\\" now', 'say "hi" now')):
+            parser = CommandParser((100, 100), ("type", "press"), reply_format="json")
+            reply = '{"reply": "", "commands": ["%s", "press enter"], "done": false}' % written
+            self.assertEqual(parser.feed(Delta("s", 0, "r", 0, reply, True, "stop")),
+                             Type(typed), written)
+            self.assertEqual(parser.queued, (Press(("enter",)),))
 
     def test_schema_is_sent_only_when_asked_for(self):
         from starlight.providers.model import ModelClient
